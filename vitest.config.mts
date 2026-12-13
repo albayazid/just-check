@@ -1,16 +1,16 @@
 import { defineConfig } from "vitest/config";
 import react from "@vitejs/plugin-react";
-import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 export default defineConfig({
   plugins: [react()],
   resolve: {
     alias: {
-      "@": path.resolve(__dirname, "./src"),
+      "@": fileURLToPath(new URL("./src", import.meta.url)),
       // The `server-only` package throws when imported outside a Next.js
       // server context; Vitest's jsdom env trips the client branch. Stub it
       // to an empty module so `*.server.ts` modules import cleanly under test.
-      "server-only": path.resolve(__dirname, "./src/test/stubs/server-only.ts"),
+      "server-only": fileURLToPath(new URL("./src/test/stubs/server-only.ts", import.meta.url)),
     },
   },
   test: {

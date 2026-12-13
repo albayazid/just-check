@@ -5,7 +5,7 @@ tested. It explains the tooling choices, the coverage targets, the file-by-file
 exclusion rationale, and the incremental batch plan for bringing coverage from
 0% to a meaningful ~80%.
 
-It is referenced from [`vitest.config.ts`](../vitest.config.ts) and
+It is referenced from [`vitest.config.mts`](../vitest.config.mts) and
 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml).
 
 ---
@@ -41,7 +41,7 @@ tests would assert nothing useful and rot fast.
 ## 3. Project layout
 
 ```
-vitest.config.ts            # unit + component config (jsdom env)
+vitest.config.mts           # unit + component config (jsdom env)
 playwright.config.ts        # E2E config (builds + starts the app)
 src/test/
   setup.ts                  # jest-dom matchers + jsdom polyfills + per-test cleanup
@@ -61,7 +61,7 @@ e2e/                        # Playwright specs (Batch I)
   from `vitest` in every test file. More portable, clearer at a glance. (Forgetting
   the `vi` import is the easy mistake — the file fails with `ReferenceError: vi
   is not defined`.)
-- `env: { TZ: "UTC" }` is pinned in `vitest.config.ts` for the whole suite.
+- `env: { TZ: "UTC" }` is pinned in `vitest.config.mts` for the whole suite.
   Several modules (`age-validation`, `web-search/time-range`) read the clock via
   **local-TZ** accessors (`getDate`/`getMonth`/`getFullYear`/`setHours`), and the
   time-aware tests anchor `vi.setSystemTime()` to UTC instants. Without `TZ=UTC`
@@ -89,7 +89,7 @@ e2e/                        # Playwright specs (Batch I)
     `fetch` stubs.
   - `env.ts` — `stubDodoProductEnvs(vi)`.
   - `stubs/server-only.ts` — empty module aliased to `server-only` in
-    `vitest.config.ts` so `*.server.ts` imports don't throw under jsdom.
+    `vitest.config.mts` so `*.server.ts` imports don't throw under jsdom.
 - **`vi.mock` factory gotcha** — `restoreMocks: true` wipes any implementation
   set inside a `vi.mock(...)` factory. Put bare `vi.fn()` in factories and
   configure implementations in `beforeEach`. Only `auth`/`supabase` survive
@@ -106,7 +106,7 @@ e2e/                        # Playwright specs (Batch I)
 Provider: `v8`. Reporters: `text`, `text-summary`, `html`, `lcov`,
 `json-summary`. Output: `./coverage`.
 
-**Thresholds are NOT enforced yet.** They will be added to `vitest.config.ts`
+**Thresholds are NOT enforced yet.** They will be added to `vitest.config.mts`
 and gated in CI once overall coverage crosses the target. Enforcing now (with
 ~1% coverage from the Batch A proof-of-harness) would make every PR fail.
 
@@ -181,7 +181,7 @@ The denominator (~7027 statements after exclusions) is smaller than the raw
 exclusions (shadcn UI, type files, page shells, etc.) remove a lot of inert
 code. Target 80% ≈ ~5620 statements covered.
 
-After Batch B lands, the coverage threshold in `vitest.config.ts` gets a first
+After Batch B lands, the coverage threshold in `vitest.config.mts` gets a first
 non-zero value and is ratcheted upward with every subsequent batch.
 
 ---

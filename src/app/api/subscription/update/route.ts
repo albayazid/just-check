@@ -93,8 +93,8 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // 5. RETURN SUCCESS: change-plan returns an empty body, so we only signal
-    // success/error here. The new plan is confirmed by the subscription webhook.
+    // The webhook confirms the new plan. A successful REST response can be empty
+    // or include payment details; neither is needed for this saved-card flow.
     return NextResponse.json({ success: true });
 
   } catch (error) {

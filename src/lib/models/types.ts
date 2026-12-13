@@ -1,4 +1,4 @@
-import type { SharedV3ProviderOptions } from '@ai-sdk/provider';
+import type { streamText } from 'ai';
 
 export type ModelProvider = 'openrouter';
 
@@ -9,7 +9,7 @@ export type Modality = 'text' | 'image' | 'audio' | 'video';
  * This is used to pass additional options to the AI SDK provider.
  * For OpenRouter, this is typically used for reasoning/thinking mode.
  */
-export type ProviderOptions = SharedV3ProviderOptions;
+export type ProviderOptions = NonNullable<Parameters<typeof streamText>[0]['providerOptions']>;
 
 // Model interface for internal models' detailed information. Optional fields are currently mainly for future use. 
 export interface Model {

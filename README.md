@@ -2,11 +2,11 @@
 
 <div align="center">
 
-![Next.js](https://img.shields.io/badge/Next.js-16.1.4-black?style=flat-square&logo=next.js)
+![Next.js](https://img.shields.io/badge/Next.js-16.5.1-black?style=flat-square&logo=next.js)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5-blue?style=flat-square&logo=typescript)
-![React](https://img.shields.io/badge/React-19.2.3-cyan?style=flat-square&logo=react)
+![React](https://img.shields.io/badge/React-19.3.1-cyan?style=flat-square&logo=react)
 ![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-4-06B6D4?style=flat-square&logo=tailwindcss)
-![AI SDK](https://img.shields.io/badge/AI_SDK-7.0-purple?style=flat-square)
+![AI SDK](https://img.shields.io/badge/AI_SDK-7.1-purple?style=flat-square)
 ![Supabase](https://img.shields.io/badge/Supabase-Database-green?style=flat-square&logo=supabase)
 ![Clerk](https://img.shields.io/badge/Clerk-Auth-orange?style=flat-square)
 
@@ -79,8 +79,8 @@ Lumy is a production-ready AI chat application built with Next.js 16 (App Router
 
 | Technology | Purpose |
 |------------|---------|
-| Next.js 16.1.4 | React framework with App Router |
-| React 19.2.3 | UI library |
+| Next.js 16.5.1 | React framework with App Router |
+| React 19.3.1 | UI library |
 | TypeScript 5 | Type-safe development |
 | Tailwind CSS 4 | Utility-first styling |
 | Radix UI | Accessible UI primitives |
@@ -92,9 +92,9 @@ Lumy is a production-ready AI chat application built with Next.js 16 (App Router
 
 | Technology | Purpose |
 |------------|---------|
-| Clerk 7.0.1 | Authentication & user management |
+| Clerk 7.15 | Authentication & user management |
 | Supabase | PostgreSQL database |
-| Vercel AI SDK 7.0 | AI integration framework |
+| Vercel AI SDK 7.1 | AI integration framework |
 | OpenRouter | AI model provider |
 | Google AI | Additional AI provider |
 | DodoPayments | Subscription & payment processing |
@@ -114,7 +114,7 @@ Lumy is a production-ready AI chat application built with Next.js 16 (App Router
 
 ### Prerequisites
 
-- Node.js 22+ 
+- Node.js 24.15+ in the Node 24 LTS line (used in CI)
 - npm, yarn, pnpm, or bun
 - Supabase account
 - Clerk account
@@ -133,7 +133,7 @@ cd lumy-with-ai-sdk
 2. **Install dependencies**
 
 ```bash
-npm install
+npm ci
 # or
 yarn install
 # or

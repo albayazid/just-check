@@ -19,7 +19,7 @@ export interface DodoSubscriptionEventData {
   currency: string;
   cancel_at_next_billing_date?: boolean;
   customer?: { customer_id?: string };
-  canceled_at?: string;
+  canceled_at?: string | null;
   /** End-of-term timestamp for fixed-term subscriptions (status "expired"). */
   expires_at?: string;
 }

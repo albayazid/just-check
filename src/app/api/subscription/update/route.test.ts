@@ -119,12 +119,11 @@ describe("POST /api/subscription/update", () => {
     expect(res.status).toBe(402);
   });
 
-  it("returns success on a successful change-plan request", async () => {
-    // change-plan returns an empty 200 body; the route only signals success/error.
-    vi.stubGlobal(
-      "fetch",
-      vi.fn().mockResolvedValue(dodoResponse("", { status: 200 })),
-    );
+  it.each([
+    ["an empty body", ""],
+    ["payment details", { payment_id: "pay_test", payment_link: null }],
+  ] as const)("returns success when the change-plan response has %s", async (_description, dodoBody) => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(dodoResponse(dodoBody)));
 
     const res = await POST(updateRequest(PRODUCT_IDS.PLUS_MONTHLY) as never);
 

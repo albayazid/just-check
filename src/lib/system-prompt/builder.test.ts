@@ -76,7 +76,7 @@ describe("buildSystemPrompt — always-present sections", () => {
 
 describe("buildSystemPrompt — Current Time section", () => {
   // The section reads `new Date()` internally and formats in UTC. Pin the clock
-  // so the formatted string is deterministic (TZ=UTC is set in vitest.config.ts).
+  // so the formatted string is deterministic (TZ=UTC is set in vitest.config.mts).
   beforeEach(() => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-06-28T14:30:00Z"));

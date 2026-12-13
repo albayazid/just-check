@@ -1,14 +1,9 @@
+import { createHmac } from "node:crypto";
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { Webhook } from "standardwebhooks";
 import { NextRequest } from "next/server";
 
-// Sibling `route.test.ts` MOCKS standardwebhooks to cover the handler's
-// orchestration breadth (event dispatch, idempotency, allowance resets). That
-// mock makes `verify` a spy that ignores its arguments — so it cannot catch a
-// regression where the route wires the verifier wrong (wrong secret, body
-// re-serialised, headers passed individually instead of as the raw body). This
-// file closes that gap: it signs requests with the REAL standardwebhooks
-// `Webhook` class and asserts the crypto round-trip end to end.
+// Sign independently so a change shared by the library's signer and verifier
+// cannot make the tests pass while rejecting Dodo's v1 signatures.
 
 // DODO_WEBHOOK_SECRET is read at module load (route.ts). The key must be set
 // BEFORE the route module imports, and the SAME key reused to sign below — so
@@ -16,7 +11,7 @@ import { NextRequest } from "next/server";
 // const init) and return it. Referencing a module-level const from inside the
 // hoisted callback would hit the temporal dead zone.
 const SECRET = vi.hoisted(() => {
-  const key = Buffer.from("local-test-dodo-secret").toString("base64");
+  const key = `whsec_${Buffer.from("local-test-dodo-secret").toString("base64")}`;
   process.env.DODO_WEBHOOK_SECRET = key;
   return key;
 });
@@ -44,25 +39,21 @@ interface SignOptions {
   dropHeader?: "webhook-id" | "webhook-signature" | "webhook-timestamp";
 }
 
-/**
- * Builds a request signed with the real `Webhook.sign`. The route runs
- * `new Webhook(SECRET).verify(rawBody, headers)`, so the round-trip succeeds
- * only when the body is untouched, the timestamp is fresh, and the key matches.
- */
 function signRequest(opts: SignOptions = {}): NextRequest {
-  const body = JSON.stringify(buildSubscriptionEventPayload());
+  const body = JSON.stringify(buildSubscriptionEventPayload(), null, 2);
   const sentBody = opts.tamper ? body + "tampered" : body;
   const signingKey = opts.wrongSecret
-    ? Buffer.from("a-completely-different-secret").toString("base64")
-    : SECRET;
-  const timestampDate = opts.stale ? new Date(Date.now() - 10 * 60 * 1000) : new Date();
-
-  const signature = new Webhook(signingKey).sign(WEBHOOK_ID, timestampDate, body);
+    ? Buffer.from("a-completely-different-secret")
+    : Buffer.from(SECRET.slice("whsec_".length), "base64");
+  const timestamp = Math.floor(Date.now() / 1000) - (opts.stale ? 10 * 60 : 0);
+  const signature = createHmac("sha256", signingKey)
+    .update(`${WEBHOOK_ID}.${timestamp}.${body}`)
+    .digest("base64");
 
   const headers: Record<string, string> = {
     "webhook-id": WEBHOOK_ID,
-    "webhook-signature": signature,
-    "webhook-timestamp": String(Math.floor(timestampDate.getTime() / 1000)),
+    "webhook-signature": `v1,${signature}`,
+    "webhook-timestamp": String(timestamp),
     "content-type": "application/json",
   };
   if (opts.dropHeader) delete headers[opts.dropHeader];

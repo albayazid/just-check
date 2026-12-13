@@ -32,7 +32,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseAdminClient, SupabaseClient } from '@/lib/supabase-client.server';
 import { Webhook } from "standardwebhooks";
-import { WebhookPayloadSchema } from "@dodopayments/core";
+import { WebhookPayloadSchema } from "@dodopayments/core/schemas";
 import { z } from "zod/v3";
 import { PLAN_ALLOWANCES } from "@/lib/subscription-utils.server";
 import { getCurrentUtcDailyAllowanceWindow } from "@/lib/allowance";
