@@ -15,7 +15,7 @@ import { Archive, Loader2, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { useArchiveAllConversations, useDeleteAllConversations } from "@/hooks/use-conversations";
 
-export default function DataControlSettingsPageClient() {
+export default function ManagementSettingsPageClient() {
   const [archiveDialogOpen, setArchiveDialogOpen] = useState(false);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
 

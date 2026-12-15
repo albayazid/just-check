@@ -31,10 +31,10 @@ const settingsSections = [
     href: "/settings/ai-customization"
   },
   {
-    key: "data-control",
+    key: "management",
     label: "Management",
     icon: FolderCog,
-    href: "/settings/data-control"
+    href: "/settings/management"
   },
   {
     key: "usage",
