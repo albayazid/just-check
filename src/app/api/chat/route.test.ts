@@ -14,7 +14,7 @@ vi.mock("ai", () => ({
 vi.mock("@/lib/models", () => ({
   resolveModelRoute: vi.fn(() => ({
     provider: "openrouter",
-    id: "deepseek/deepseek-v3.2",
+    id: "deepseek/deepseek-v4.1-flash",
     providerOptions: { openrouter: { reasoning: { enabled: false } } },
   })),
   getLanguageModel: vi.fn(() => ({})),
@@ -215,14 +215,12 @@ describe("POST /api/chat — happy path", () => {
     expect(streamText).toHaveBeenCalledTimes(1);
   });
 
-  it("passes detectRoutingContext result to resolveModelRoute", async () => {
-    // Text-only messages → hasImages=false. resolveModelRoute is mocked but we
-    // can assert it was called with { hasImages: false }.
+  it("resolves the selected UI model without modality-specific routing", async () => {
     await POST(chatRequest());
-    expect(resolveModelRoute).toHaveBeenCalledWith("fast", { hasImages: false });
+    expect(resolveModelRoute).toHaveBeenCalledWith("fast");
   });
 
-  it("routes images to the vision-capable model variant", async () => {
+  it("keeps the selected model route when the message contains an image", async () => {
     vi.mocked(validateChatMessages).mockResolvedValue({
       success: true,
       messages: [{
@@ -233,8 +231,7 @@ describe("POST /api/chat — happy path", () => {
 
     await POST(chatRequest());
 
-    const callArgs = vi.mocked(resolveModelRoute).mock.calls[0];
-    expect(callArgs?.[1]).toMatchObject({ hasImages: true });
+    expect(resolveModelRoute).toHaveBeenCalledWith("fast");
   });
 
   it("saves the user message before streaming (new user turn)", async () => {

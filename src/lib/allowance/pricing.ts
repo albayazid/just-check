@@ -11,7 +11,7 @@ export interface ModelPricing {
  * Looks up in the internal models registry.
  *
  * @param provider - The model provider (e.g., 'openrouter')
- * @param modelId - The model's technical ID (e.g., 'deepseek/deepseek-v4-flash-0731')
+ * @param modelId - The model's technical ID (e.g., 'deepseek/deepseek-v4.1-flash')
  * @returns ModelPricing if found, otherwise null
  */
 export function getModelPricing(provider: string, modelId: string): ModelPricing | null {

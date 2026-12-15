@@ -96,7 +96,7 @@ export interface AssistantResponseMetadata {
   model_data: ModelData;
   /** Active chat mode when this response was generated (null = Default). Persisted per-message. */
   mode?: string | null;
-  /** Whether the response has file attachments */
+  /** Whether any message in the chat request included a file attachment */
   hasAttachments: boolean;
   /** Why the response finished */
   finishReason: string;

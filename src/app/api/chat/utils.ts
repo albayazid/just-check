@@ -16,22 +16,14 @@ import type {
 } from "@/lib/conversation-history";
 
 // ---------------------------------------------------------------------------
-// #5 — Routing context
+// #5 — Attachment metadata
 // ---------------------------------------------------------------------------
 
-/**
- * Inspects the message list to decide whether the model route needs
- * image/vision capability. Drives `resolveModelRoute`, so a wrong result here
- * bills the user against the wrong model.
- */
-export function detectRoutingContext(
-  messages: UIMessage[],
-): { hasImages: boolean; hasFiles: boolean } {
-  const hasImages = messages.some((m) =>
-    m.parts.some((p) => p.type === "file" && p.mediaType.startsWith("image/")),
+/** Reports whether the request contains any file attachment. */
+export function hasAttachedFiles(messages: UIMessage[]): boolean {
+  return messages.some((message) =>
+    message.parts.some((part) => part.type === "file"),
   );
-  const hasFiles = messages.some((m) => m.parts.some((p) => p.type === "file"));
-  return { hasImages, hasFiles };
 }
 
 // ---------------------------------------------------------------------------
@@ -215,7 +207,7 @@ export interface AssembleServerMetadataArgs {
   internalModelId: string;
   provider: string;
   conversationMode: string | null;
-  hasFiles: boolean;
+  hasAttachments: boolean;
   isAborted: boolean;
   finishReason: string | undefined;
   accumulatedUsage: TotalUsage;
@@ -240,7 +232,7 @@ export function assembleServerMetadata(
     internalModelId,
     provider,
     conversationMode,
-    hasFiles,
+    hasAttachments,
     isAborted,
     finishReason,
     accumulatedUsage,
@@ -255,7 +247,7 @@ export function assembleServerMetadata(
   return {
     model_data: { UIModelId, internalModelId, provider },
     mode: conversationMode,
-    hasAttachments: hasFiles,
+    hasAttachments,
     finishReason: isAborted ? "abort" : finishReason || "unknown",
     totalUsage: {
       totalUsedTokens:

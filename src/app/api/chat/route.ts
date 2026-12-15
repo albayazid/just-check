@@ -1,4 +1,4 @@
-﻿import { streamText, convertToModelMessages, UIMessage, consumeStream } from 'ai';
+﻿import { streamText, convertToModelMessages, consumeStream } from 'ai';
 import { getTimeTool, getWeatherTool, webSearchTool, viewWebsiteTool, manageMemoryTool } from '@/lib/tools';
 import { chatRatelimit } from '@/lib/ratelimit';
 import { NextResponse } from 'next/server';
@@ -10,7 +10,6 @@ import {
   updateMessage,
   type AssistantResponseMetadata,
   type StepData,
-  type ModelData,
   type StoredMessage,
   type TotalUsage,
   type StepUsage,
@@ -20,7 +19,7 @@ import { logMessageTokenUsage } from '@/lib/allowance';
 import { v4 as uuidv4 } from 'uuid';
 import { auth } from '@clerk/nextjs/server';
 import {
-  detectRoutingContext,
+  hasAttachedFiles,
   restoreAccumulators,
   estimateAbortedStep,
   resolveCurrentRequestTokens,
@@ -162,11 +161,9 @@ export async function POST(req: Request) {
       continuationMessage = (data as StoredMessage) || null;
     }
 
-    // Calculate Routing Context
-    const { hasImages, hasFiles } = detectRoutingContext(messages);
-
-    // Resolve the UI Model to a technical route using the context
-    const route = resolveModelRoute(UIModelId, { hasImages });
+    const hasAttachments = hasAttachedFiles(messages);
+    // Every routed model supports image input, so modality does not change routing.
+    const route = resolveModelRoute(UIModelId);
     
     // Create the model instance using the route
     const modelInstance = getLanguageModel(route);
@@ -180,7 +177,7 @@ export async function POST(req: Request) {
     const providerOptions = route.providerOptions;
 
     // Fetch the last message from DB to check for context or continuations
-    let lastMessageFromDB = await getLastMessageFromDB(conversationId);
+    const lastMessageFromDB = await getLastMessageFromDB(conversationId);
 
     // Fetch user AI customization settings to build personalized system prompt
     let userAISettings: AICustomizationSettings = DEFAULT_AI_CUSTOMIZATION_SETTINGS;
@@ -486,7 +483,7 @@ export async function POST(req: Request) {
           internalModelId,
           provider,
           conversationMode,
-          hasFiles,
+          hasAttachments,
           isAborted,
           finishReason,
           accumulatedUsage,

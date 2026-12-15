@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { countTokens } from "gpt-tokenizer";
 import {
-  detectRoutingContext,
+  hasAttachedFiles,
   restoreAccumulators,
   estimateAbortedStep,
   resolveCurrentRequestTokens,
@@ -13,22 +13,29 @@ import {
 import type { StepData, TotalUsage } from "@/lib/conversation-history";
 import { buildAssistantResponseMetadata } from "@/test/factories";
 
-// ---------------------------------------------------------------------------
-// Test data builders
-// ---------------------------------------------------------------------------
+describe("hasAttachedFiles", () => {
+  it("returns false for text-only messages", () => {
+    const message = {
+      id: "m1",
+      role: "user",
+      parts: [{ type: "text", text: "hello" }],
+    } as never;
+    expect(hasAttachedFiles([message])).toBe(false);
+  });
 
-function uiMessage(parts: unknown[]) {
-  return { id: "m1", role: "user", parts, metadata: {} } as never;
-}
-function textPart(text = "hi") {
-  return { type: "text", text };
-}
-function imageFile(mediaType = "image/png") {
-  return { type: "file", mediaType, url: `attachment://550e8400-e29b-41d4-a716-446655440000` };
-}
-function docFile(mediaType = "application/pdf") {
-  return { type: "file", mediaType, url: `attachment://550e8400-e29b-41d4-a716-446655440000` };
-}
+  it("returns true when any message has a file part", () => {
+    const message = {
+      id: "m1",
+      role: "user",
+      parts: [{ type: "file", mediaType: "image/png", url: "attachment://file-id" }],
+    } as never;
+    expect(hasAttachedFiles([message])).toBe(true);
+  });
+
+  it("returns false for an empty message list", () => {
+    expect(hasAttachedFiles([])).toBe(false);
+  });
+});
 
 function stepData(overrides: Partial<StepData> = {}): StepData {
   return {
@@ -50,52 +57,6 @@ function totalUsage(overrides: Partial<TotalUsage> = {}): TotalUsage {
     ...overrides,
   };
 }
-
-// ---------------------------------------------------------------------------
-// #5 — detectRoutingContext
-// ---------------------------------------------------------------------------
-
-describe("detectRoutingContext", () => {
-  it("returns neither flag for a text-only message", () => {
-    const { hasImages, hasFiles } = detectRoutingContext([uiMessage([textPart()])]);
-    expect(hasImages).toBe(false);
-    expect(hasFiles).toBe(false);
-  });
-
-  it("detects an image file (sets both hasImages and hasFiles)", () => {
-    const { hasImages, hasFiles } = detectRoutingContext([uiMessage([imageFile("image/png")])]);
-    expect(hasImages).toBe(true);
-    expect(hasFiles).toBe(true);
-  });
-
-  it("detects a non-image file (hasFiles only)", () => {
-    const { hasImages, hasFiles } = detectRoutingContext([uiMessage([docFile()])]);
-    expect(hasImages).toBe(false);
-    expect(hasFiles).toBe(true);
-  });
-
-  it("matches any image/* mediaType prefix", () => {
-    for (const mt of ["image/jpeg", "image/webp", "image/gif"]) {
-      expect(detectRoutingContext([uiMessage([imageFile(mt)])]).hasImages, mt).toBe(true);
-    }
-  });
-
-  it("scans across multiple messages", () => {
-    const ctx = detectRoutingContext([
-      uiMessage([textPart()]),
-      uiMessage([docFile()]),
-      uiMessage([imageFile()]),
-    ]);
-    expect(ctx.hasImages).toBe(true);
-    expect(ctx.hasFiles).toBe(true);
-  });
-
-  it("returns false for an empty message list", () => {
-    const ctx = detectRoutingContext([]);
-    expect(ctx.hasImages).toBe(false);
-    expect(ctx.hasFiles).toBe(false);
-  });
-});
 
 // ---------------------------------------------------------------------------
 // #6 — restoreAccumulators
@@ -329,10 +290,10 @@ describe("assembleServerMetadata", () => {
   function buildArgs(overrides: Partial<AssembleServerMetadataArgs> = {}): AssembleServerMetadataArgs {
     return {
       UIModelId: "fast",
-      internalModelId: "deepseek/deepseek-v3.2",
+      internalModelId: "deepseek/deepseek-v4.1-flash",
       provider: "openrouter",
       conversationMode: null,
-      hasFiles: false,
+      hasAttachments: false,
       isAborted: false,
       finishReason: "stop",
       accumulatedUsage: totalUsage({ totalUsedTokens: 500, totalInputTokens: 400, totalOutputTokens: 100 }),
@@ -403,7 +364,7 @@ describe("assembleServerMetadata", () => {
       internalModelId: "moonshotai/kimi-k2.6",
       provider: "openrouter",
       conversationMode: "study",
-      hasFiles: true,
+      hasAttachments: true,
     }));
     expect(meta.model_data).toEqual({
       UIModelId: "thinker",

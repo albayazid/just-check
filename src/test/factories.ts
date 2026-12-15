@@ -82,7 +82,7 @@ export function buildAssistantResponseMetadata(
   return {
     model_data: {
       UIModelId: "fast",
-      internalModelId: "deepseek/deepseek-v3.2",
+      internalModelId: "deepseek/deepseek-v4.1-flash",
       provider: "openrouter",
     },
     mode: null,

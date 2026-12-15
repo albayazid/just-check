@@ -19,7 +19,7 @@ const baseParams: TokenUsageLogParams = {
   modelInfo: {
     provider: "openrouter",
     UIModelId: "fast",
-    internalModelId: "deepseek/deepseek-v3.2",
+    internalModelId: "deepseek/deepseek-v4.1-flash",
   },
   totalCost: 2.5,
   pricingUsed: { input: 0.4, output: 0.7 },
@@ -57,7 +57,7 @@ describe("logMessageTokenUsage", () => {
       model_info: {
         provider: "openrouter",
         UIModelId: "fast",
-        internalModelId: "deepseek/deepseek-v3.2",
+        internalModelId: "deepseek/deepseek-v4.1-flash",
       },
     });
   });
