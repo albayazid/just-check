@@ -10,7 +10,7 @@ import {
   createShareSnapshot,
   refreshShare,
   getShareForConversation,
-  revokeShare,
+  revokeShares,
 } from '@/lib/sharing/share-service';
 import { UUID_REGEX } from '@/lib/uuid-utils';
 
@@ -174,7 +174,7 @@ export async function PATCH(
 }
 
 export async function DELETE(
-  _req: NextRequest,
+  req: NextRequest,
   { params }: { params: Promise<{ conversationId: string }> }
 ) {
   try {
@@ -196,7 +196,12 @@ export async function DELETE(
       return NextResponse.json({ error: 'Invalid conversation ID format' }, { status: 400 });
     }
 
-    await revokeShare(conversationId, clerkUserId);
+    const shareId = req.nextUrl.searchParams.get('shareId');
+    if (shareId !== null && !UUID_REGEX.test(shareId)) {
+      return NextResponse.json({ error: 'Invalid share ID format' }, { status: 400 });
+    }
+
+    await revokeShares(clerkUserId, { conversationId, shareId: shareId ?? undefined });
     return NextResponse.json({ success: true });
   } catch (error) {
     console.error('Error revoking share:', error);

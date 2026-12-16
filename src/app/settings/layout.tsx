@@ -64,6 +64,9 @@ export default function SettingsLayout({ children }: SettingsLayoutProps) {
   const pathname = usePathname();
   const router = useRouter();
   const isMobile = useIsMobile();
+  const activeSection = settingsSections.find(({ href }) =>
+    pathname === href || pathname.startsWith(`${href}/`)
+  );
 
   return (
     <div className="min-h-dvh flex">
@@ -74,14 +77,13 @@ export default function SettingsLayout({ children }: SettingsLayoutProps) {
         <nav className="space-y-2">
           {settingsSections.map((section) => {
             const Icon = section.icon;
-            const isActive =
-              pathname === section.href ||
-              (section.href === "/settings/ai-customization" && pathname.startsWith("/settings/ai-customization/"));
+            const isActive = section === activeSection;
 
             return (
               <Link
                 key={section.key}
                 href={section.href}
+                aria-current={isActive ? "location" : undefined}
                 className={`block w-full text-left transition-colors rounded-lg ${isActive
                     ? "bg-primary text-primary-foreground"
                     : "hover:bg-accent hover:text-accent-foreground"
@@ -98,7 +100,7 @@ export default function SettingsLayout({ children }: SettingsLayoutProps) {
       </aside>
 
       {/* Main Content Container */}
-      <div className="flex-1 flex flex-col md:ml-64">
+      <div className="min-w-0 flex-1 flex flex-col md:ml-64">
         {/* Header - Fixed, non-scrollable */}
         <header className="fixed top-0 right-0 left-0 md:left-64 z-30 border-b border-border text-foreground bg-background/80 backdrop-blur-md flex flex-col shrink-0">
           {/* Logo and brand row */}
@@ -136,14 +138,13 @@ export default function SettingsLayout({ children }: SettingsLayoutProps) {
             <nav className="flex overflow-x-auto horizontal-scroll px-4 py-3 gap-2 border-t border-border">
               {settingsSections.map((section) => {
                 const Icon = section.icon;
-                const isActive =
-                  pathname === section.href ||
-                  (section.href === "/settings/ai-customization" && pathname.startsWith("/settings/ai-customization/"));
+                const isActive = section === activeSection;
 
                 return (
                   <Link
                     key={section.key}
                     href={section.href}
+                    aria-current={isActive ? "location" : undefined}
                     className={`shrink-0 flex items-center gap-2 px-4 py-2 rounded-full text-sm font-medium transition-all duration-200 touch-manipulation ${isActive
                         ? "bg-primary text-primary-foreground shadow-sm"
                         : "bg-muted text-muted-foreground hover:bg-muted/80"

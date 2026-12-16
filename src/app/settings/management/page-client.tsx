@@ -11,7 +11,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Archive, Loader2, Trash2 } from "lucide-react";
+import { Archive, Link2, Loader2, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { useArchiveAllConversations, useDeleteAllConversations } from "@/hooks/use-conversations";
 
@@ -75,6 +75,20 @@ export default function ManagementSettingsPageClient() {
               View
             </Button>
           </Link>
+        </div>
+
+        {/* Shared Links */}
+        <div className="flex items-center justify-between gap-3 p-4 rounded-lg border">
+          <div className="flex items-center gap-3">
+            <Link2 className="h-4 w-4 shrink-0 text-muted-foreground" />
+            <div>
+              <p className="font-medium text-sm">Shared Links</p>
+              <p className="text-xs text-muted-foreground">Manage links to your shared chats</p>
+            </div>
+          </div>
+          <Button variant="outline" size="sm" asChild>
+            <Link href="/settings/management/shared-links">Manage</Link>
+          </Button>
         </div>
 
         {/* Archive All Chats */}

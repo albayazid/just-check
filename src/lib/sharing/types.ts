@@ -100,6 +100,16 @@ export interface ShareConversationView {
   expiresAt: string | null;
 }
 
+export interface SharedLink extends Pick<ShareConversationView, 'id' | 'token' | 'shareMode' | 'createdAt'> {
+  conversationId: string;
+  title: string | null;
+}
+
+export interface SharedLinksPage {
+  links: SharedLink[];
+  nextCursor: string | null;
+}
+
 /**
  * A single message in the public share view
  */

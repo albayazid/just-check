@@ -15,6 +15,7 @@ import type {
   CreateShareResult,
   RefreshShareInput,
   ShareConversationView,
+  SharedLinksPage,
   SharedMessageView,
   PublicShareView,
 } from './types';
@@ -381,26 +382,70 @@ export async function getShareForConversation(
   };
 }
 
-/**
- * Revokes the active share for a conversation, making its public link stop
- * working. Only the owner can revoke. Idempotent (only touches active rows).
- */
-export async function revokeShare(
-  conversationId: string,
-  clerkUserId: string
-): Promise<void> {
-  const supabase = getSupabaseAdminClient();
+const SHARED_LINKS_PAGE_SIZE = 20;
 
-  const { error } = await supabase
+/** Only read snapshot metadata; archived chats can still have working links. */
+export async function listSharedLinks(
+  clerkUserId: string,
+  { search, cursor }: { search: string; cursor?: [createdAt: string, id: string] },
+): Promise<SharedLinksPage> {
+  let query = getSupabaseAdminClient()
+    .from('shared_conversations')
+    .select('id, token, source_conversation_id, title, share_mode, created_at')
+    .eq('owner_clerk_user_id', clerkUserId)
+    .eq('is_active', true)
+    .or(`expires_at.is.null,expires_at.gt.${new Date().toISOString()}`)
+    .order('created_at', { ascending: false })
+    .order('id', { ascending: false })
+    .limit(SHARED_LINKS_PAGE_SIZE + 1);
+
+  if (search) {
+    const pattern = search.replace(/[\\%_]/g, '\\$&');
+    query = query.ilike('title', `%${pattern}%`);
+  }
+  if (cursor) {
+    const [createdAt, id] = cursor;
+    query = query.or(`created_at.lt.${createdAt},and(created_at.eq.${createdAt},id.lt.${id})`);
+  }
+
+  const { data, error } = await query;
+  if (error) throw new Error(`Failed to fetch shared links: ${error.message}`);
+
+  const links = data.slice(0, SHARED_LINKS_PAGE_SIZE).map((row) => ({
+    id: row.id,
+    token: row.token,
+    conversationId: row.source_conversation_id,
+    title: row.title,
+    shareMode: row.share_mode as ShareMode,
+    createdAt: row.created_at,
+  }));
+  const last = links.at(-1);
+  return {
+    links,
+    nextCursor: last && data.length > links.length ? `${last.createdAt},${last.id}` : null,
+  };
+}
+
+/** A share ID pins a single revoke to the link the owner actually saw. */
+export async function revokeShares(
+  clerkUserId: string,
+  target: 'all' | { conversationId: string; shareId?: string },
+): Promise<void> {
+  let query = getSupabaseAdminClient()
     .from('shared_conversations')
     .update({
       is_active: false,
       revoked_at: new Date().toISOString(),
     })
-    .eq('source_conversation_id', conversationId)
     .eq('owner_clerk_user_id', clerkUserId)
     .eq('is_active', true);
 
+  if (target !== 'all') {
+    query = query.eq('source_conversation_id', target.conversationId);
+    if (target.shareId) query = query.eq('id', target.shareId);
+  }
+
+  const { error } = await query;
   if (error) {
     throw new Error(`Failed to revoke share: ${error.message}`);
   }

@@ -10,6 +10,8 @@ export type {
   CreateShareResult,
   RefreshShareInput,
   ShareConversationView,
+  SharedLink,
+  SharedLinksPage,
   SharedMessageView,
   PublicShareView,
   StoredSharedConversation,
@@ -21,7 +23,8 @@ export {
   refreshShare,
   getPublicShare,
   getShareForConversation,
-  revokeShare,
+  listSharedLinks,
+  revokeShares,
   forkSharedConversation,
   resolveShareAttachment,
 } from './share-service';

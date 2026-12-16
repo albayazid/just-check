@@ -16,46 +16,13 @@ import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
-import { Copy, Check, Link2, Loader2, Trash2, RefreshCw, MessagesSquare, GitBranch, Eye } from 'lucide-react';
+import { Copy, Check, Link2, Loader2, Trash2, RefreshCw } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { copyToClipboard } from '@/lib/utils/clipboard';
 import { toast } from 'sonner';
 import { useShare, useCreateShare, useResyncShare, useRevokeShare } from '@/hooks/use-shares';
 import type { ShareConversationView, ShareMode } from '@/lib/sharing/types';
-
-// ============================================================================
-// SHARE MODE OPTIONS
-// ============================================================================
-
-const SHARE_MODES: Array<{
-  value: ShareMode;
-  label: string;
-  description: string;
-  icon: React.ElementType;
-}> = [
-  {
-    value: 'entire',
-    label: 'Entire conversation',
-    description: 'All messages and branches',
-    icon: MessagesSquare,
-  },
-  {
-    value: 'latest_thread',
-    label: 'Latest thread',
-    description: 'Most recent conversation path',
-    icon: GitBranch,
-  },
-  {
-    value: 'visible_thread',
-    label: 'Current visible thread',
-    description: 'Exactly what you see now',
-    icon: Eye,
-  },
-];
-
-function modeLabel(mode: ShareMode): string {
-  return SHARE_MODES.find((m) => m.value === mode)?.label ?? mode;
-}
+import { SHARE_MODES, getShareMode } from './share-modes';
 
 function formatRelativeTime(iso: string | null): string {
   if (!iso) return '';
@@ -209,7 +176,7 @@ export function ShareDialog({
 
   const handleRevoke = () => {
     if (!share) return;
-    revokeMutation.mutate(conversationId, {
+    revokeMutation.mutate({ conversationId, shareId: share.id }, {
       onSuccess: () => {
         setEditing(false);
         setShareMode('entire');
@@ -279,7 +246,7 @@ export function ShareDialog({
               </Button>
             </div>
             <div className="text-xs text-muted-foreground">
-              Shared {modeLabel(share.shareMode)} {share.syncedAt ? formatRelativeTime(share.syncedAt) : 'recently'}
+              Shared {getShareMode(share.shareMode).label} {share.syncedAt ? formatRelativeTime(share.syncedAt) : 'recently'}
             </div>
           </div>
         )}

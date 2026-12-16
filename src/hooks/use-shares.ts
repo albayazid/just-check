@@ -1,9 +1,11 @@
 'use client';
 
-/** React Query hooks for sharing — singleton share at `/api/conversations/[id]/share`. */
+import { useAuth } from '@clerk/nextjs';
+import { useInfiniteQuery, useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import type { ShareConversationView, RefreshShareInput, PublicShareView, SharedLinksPage } from '@/lib/sharing/types';
 
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import type { ShareConversationView, RefreshShareInput, PublicShareView } from '@/lib/sharing/types';
+const SHARED_LINKS_API = '/api/settings/shared-links';
+type RevokeTarget = 'all' | { conversationId: string; shareId: string };
 
 // ============================================================================
 // FETCH HELPERS
@@ -51,10 +53,27 @@ async function resyncShare(
   return res.json();
 }
 
-async function revokeShare(conversationId: string): Promise<void> {
-  const res = await fetch(`/api/conversations/${encodeURIComponent(conversationId)}/share`, {
-    method: 'DELETE',
-  });
+async function fetchSharedLinks(
+  search: string,
+  cursor: string | null,
+  signal: AbortSignal,
+): Promise<SharedLinksPage> {
+  const params = new URLSearchParams();
+  if (search) params.set('search', search);
+  if (cursor) params.set('cursor', cursor);
+  const res = await fetch(`${SHARED_LINKS_API}?${params}`, { signal });
+  if (!res.ok) {
+    const data = await res.json();
+    throw new Error(data.error || 'Failed to load shared links');
+  }
+  return res.json();
+}
+
+async function revokeShare(target: RevokeTarget): Promise<void> {
+  const url = target === 'all'
+    ? `${SHARED_LINKS_API}?scope=all`
+    : `/api/conversations/${encodeURIComponent(target.conversationId)}/share?shareId=${encodeURIComponent(target.shareId)}`;
+  const res = await fetch(url, { method: 'DELETE' });
   if (!res.ok) {
     const data = await res.json();
     throw new Error(data.error || 'Failed to revoke share');
@@ -95,6 +114,19 @@ export function useShare(conversationId: string) {
   });
 }
 
+export function useSharedLinks(search: string) {
+  const { userId } = useAuth();
+  return useInfiniteQuery({
+    queryKey: ['shared-links', userId, search],
+    queryFn: ({ pageParam, signal }) => fetchSharedLinks(search, pageParam, signal),
+    initialPageParam: null as string | null,
+    getNextPageParam: (page) => page.nextCursor,
+    enabled: !!userId,
+    gcTime: 0,
+    retry: false,
+  });
+}
+
 /** Create a new share, or reuse the existing one if present (auth required) */
 export function useCreateShare() {
   const queryClient = useQueryClient();
@@ -104,6 +136,7 @@ export function useCreateShare() {
       createShare(conversationId, input),
     onSuccess: (_data, variables) => {
       queryClient.invalidateQueries({ queryKey: ['share', variables.conversationId] });
+      queryClient.invalidateQueries({ queryKey: ['shared-links'] });
     },
   });
 }
@@ -117,18 +150,22 @@ export function useResyncShare() {
       resyncShare(conversationId, input),
     onSuccess: (_data, variables) => {
       queryClient.invalidateQueries({ queryKey: ['share', variables.conversationId] });
+      queryClient.invalidateQueries({ queryKey: ['shared-links'] });
     },
   });
 }
 
-/** Revoke the share for a conversation (auth required) */
+/** Revoke a specific link or explicitly revoke every link owned by this user. */
 export function useRevokeShare() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: (conversationId: string) => revokeShare(conversationId),
-    onSuccess: (_data, conversationId) => {
-      queryClient.invalidateQueries({ queryKey: ['share', conversationId] });
+    mutationFn: revokeShare,
+    onSuccess: (_data, target) => {
+      const queryKey = target === 'all' ? ['share'] : ['share', target.conversationId];
+      queryClient.resetQueries({ queryKey });
+      queryClient.removeQueries({ queryKey: ['public-share'], type: 'inactive' });
+      return queryClient.invalidateQueries({ queryKey: ['shared-links'] });
     },
   });
 }
