@@ -60,6 +60,7 @@ import { chatRatelimit } from "@/lib/ratelimit";
 import { getSupabaseAdminClient } from "@/lib/supabase-client.server";
 import { streamText, convertToModelMessages } from "ai";
 import { getRemainingAllowance, getModelPricing } from "@/lib/allowance";
+import { getUserMemories } from "@/lib/memory";
 import { saveUserMessage, saveAssistantMessage, getLastMessageFromDB } from "@/lib/conversation-history";
 import { validateChatMessages } from "@/lib/validation/validate-chat-messages";
 import { resolveModelRoute } from "@/lib/models";
@@ -199,6 +200,14 @@ describe("POST /api/chat — short-circuits", () => {
     expect(res.status).toBe(402);
     expect((await res.json()).error).toBe("Insufficient allowance");
   });
+
+  it("rejects a temporary-only turn if a delayed save has already committed", async () => {
+    installHappySupabase();
+    const res = await POST(chatRequest({ requireTemporary: true }));
+    expect(res.status).toBe(409);
+    expect(saveUserMessage).not.toHaveBeenCalled();
+    expect(streamText).not.toHaveBeenCalled();
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -213,6 +222,20 @@ describe("POST /api/chat — happy path", () => {
     const res = await POST(chatRequest());
     expect(res.status).toBe(200);
     expect(streamText).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps memory off for a private tool continuation after promotion, then restores it for the next turn", async () => {
+    vi.mocked(getUserMemories).mockResolvedValue([]);
+    vi.mocked(validateChatMessages).mockResolvedValueOnce({
+      success: true,
+      messages: [{ id: "msg-1", role: "assistant", parts: [{ type: "text", text: "prev" }] }],
+    });
+    expect((await POST(chatRequest({ disableMemory: true }))).status).toBe(200);
+    expect(getUserMemories).not.toHaveBeenCalled();
+    expect(vi.mocked(streamText).mock.calls[0][0].tools).not.toHaveProperty("manageMemory");
+    expect((await POST(chatRequest())).status).toBe(200);
+    expect(getUserMemories).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(streamText).mock.calls[1][0].tools).toHaveProperty("manageMemory");
   });
 
   it("resolves the selected UI model without modality-specific routing", async () => {

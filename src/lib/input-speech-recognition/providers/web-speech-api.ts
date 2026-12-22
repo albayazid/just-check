@@ -1,140 +1,78 @@
-import { RecognitionResult, RecognitionStatus, SpeechRecognitionProvider } from "../types";
+import type { RecognitionResult, SpeechRecognitionProvider } from '../types';
 
-// --- START: Manual Type Definitions for Web Speech API ---
-// This is a workaround for projects that don't have the "dom.speech" lib in their tsconfig.
-// The preferred solution is to install `@types/dom-speech-recognition`.
-
-interface SpeechRecognitionErrorEvent extends Event {
-  readonly error: string;
-  readonly message: string;
-}
-
-interface SpeechRecognitionEvent extends Event {
-  readonly resultIndex: number;
-  readonly results: SpeechRecognitionResultList;
-}
-
-interface SpeechRecognitionResultList {
-  readonly length: number;
-  item(index: number): SpeechRecognitionResult;
-  [index: number]: SpeechRecognitionResult;
-}
-
-// This interface is intentionally incomplete, only containing what's used.
-interface SpeechRecognitionStatic {
-    new(): SpeechRecognition;
-}
-
-interface SpeechRecognition extends EventTarget {
+// TypeScript's DOM library includes the result list but not the recognizer.
+interface SpeechRecognition {
   continuous: boolean;
   interimResults: boolean;
-  lang: string;
 
-  onstart: (() => void) | null;
   onend: (() => void) | null;
-  onerror: ((event: SpeechRecognitionErrorEvent) => void) | null;
-  onresult: ((event: SpeechRecognitionEvent) => void) | null;
+  onerror: ((event: { error: string }) => void) | null;
+  onresult: ((event: { results: SpeechRecognitionResultList }) => void) | null;
 
-  start(): void;
-  stop(): void;
+  start(track: MediaStreamTrack): void;
   abort(): void;
 }
 
-// --- END: Manual Type Definitions ---
-
-
-// Fallback for browsers that use the `webkit` prefix.
-const BrowserSpeechRecognition: SpeechRecognitionStatic | null =
-  typeof window !== 'undefined'
-    ? (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
-    : null;
-
-export function isWebSpeechRecognitionSupported(): boolean {
-  return typeof window !== 'undefined' && !!(
-    (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
-  );
+function browserRecognition() {
+  if (typeof window === 'undefined') return;
+  const browser = window as Window & {
+    SpeechRecognition?: new () => SpeechRecognition;
+    webkitSpeechRecognition?: new () => SpeechRecognition;
+  };
+  return browser.SpeechRecognition ?? browser.webkitSpeechRecognition;
 }
 
+export function isWebSpeechRecognitionSupported(): boolean {
+  return !!browserRecognition();
+}
 
 export class WebSpeechApiProvider implements SpeechRecognitionProvider {
-  private recognition: SpeechRecognition | null = null;
+  private readonly recognition: SpeechRecognition;
 
-  // These will be overridden by the useSpeechRecognition hook.
-  onStatusChange: (status: RecognitionStatus) => void = () => {};
+  onEnd: () => void = () => {};
   onResult: (result: RecognitionResult) => void = () => {};
   onError: (error: Error) => void = () => {};
 
   constructor() {
-    if (!BrowserSpeechRecognition) {
-      console.error("Speech Recognition API is not supported in this browser.");
-      return;
-    }
+    const BrowserSpeechRecognition = browserRecognition();
+    if (!BrowserSpeechRecognition) throw new Error('Speech recognition is not supported.');
     this.recognition = new BrowserSpeechRecognition();
     this.recognition.continuous = true; // Keep listening even after a pause.
     this.recognition.interimResults = true; // Get real-time, non-final results.
 
-    this.recognition.onstart = () => {
-      this.onStatusChange('listening');
+    this.recognition.onend = () => this.onEnd();
+
+    this.recognition.onerror = ({ error }) => {
+      if (error === 'no-speech' || error === 'aborted') return;
+      this.onError(new Error(error));
     };
 
-    this.recognition.onend = () => {
-      this.onStatusChange('idle');
-    };
-
-    this.recognition.onerror = (event: SpeechRecognitionErrorEvent) => {
-      // Ignore 'no-speech' errors which fire if you stop talking.
-      if (event.error === 'no-speech' || event.error === 'aborted') {
-        return;
-      }
-      this.onError(new Error(event.error));
-      this.onStatusChange('error');
-    };
-
-    this.recognition.onresult = (event: SpeechRecognitionEvent) => {
-      let finalTranscript = '';
-      let interimTranscript = '';
-
-      for (let i = event.resultIndex; i < event.results.length; ++i) {
-        if (event.results[i].isFinal) {
-          finalTranscript += event.results[i][0].transcript;
+    // Results are cumulative. Only the final prefix is immutable; resultIndex
+    // can skip unchanged interim words, or point past a retracted preview.
+    let finalCount = 0;
+    this.recognition.onresult = ({ results }) => {
+      let finalized = '';
+      let interim = '';
+      for (let i = finalCount; i < results.length; i++) {
+        const result = results[i];
+        if (result.isFinal) {
+          finalized += result[0].transcript;
+          finalCount++;
         } else {
-          interimTranscript += event.results[i][0].transcript;
+          interim += result[0].transcript;
         }
       }
-      
-      const combinedTranscript = finalTranscript || interimTranscript;
-
-      // Report results for real-time feedback.
-      if (combinedTranscript) {
-        this.onResult({ transcript: combinedTranscript, isFinal: !!finalTranscript });
-      }
+      this.onResult({ finalized, interim });
     };
   }
 
-  public start(): void {
-    if (!this.recognition) {
-       this.onError(new Error("Speech recognition is not supported or failed to initialize."));
-       return;
-    }
-    try {
-        this.recognition.start();
-    } catch(e) {
-        console.error("Error starting speech recognition:", e)
-        this.onError(e instanceof Error ? e : new Error("Failed to start"));
-    }
+  public start(track: MediaStreamTrack): void {
+    // Browsers with the track overload can reuse the waveform's live input.
+    // Older Web Speech bindings ignore extra arguments and use the default mic.
+    this.recognition.start(track);
   }
 
   public stop(): void {
-    if (!this.recognition) return;
-
-    try {
-        // Using abort() is a more forceful and reliable way to ensure the microphone is released immediately.
-        this.recognition.abort();
-    } catch(e) {
-        // Catching potential errors if stop is called when not in a valid state.
-        console.error("Error stopping speech recognition:", e);
-    }
-    // Manually trigger status change, as the 'onend' event might be delayed or not fire after an abort.
-    this.onStatusChange('idle');
+    this.recognition.abort();
   }
 }

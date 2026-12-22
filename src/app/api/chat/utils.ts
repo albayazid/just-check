@@ -86,7 +86,7 @@ export interface EstimateAbortedStepArgs {
   runningStepOutputText: string;
   systemPrompt: string;
   /** The input messages for the aborted step (`.content` is string or part[]). */
-  stepInputMessages: { content: string | { text?: string }[] }[];
+  stepInputMessages: { content: string | object[] }[];
 }
 
 /**
@@ -106,7 +106,9 @@ export function estimateAbortedStep({
     stepInputMessages
       .map((m) => {
         if (typeof m.content === "string") return m.content;
-        if (Array.isArray(m.content)) return m.content.map((p) => p.text || "").join("");
+        if (Array.isArray(m.content)) {
+          return m.content.map((p) => "text" in p && typeof p.text === "string" ? p.text : "").join("");
+        }
         return "";
       })
       .join("");

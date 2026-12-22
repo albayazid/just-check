@@ -1,8 +1,7 @@
 import React, { useRef, useEffect } from 'react';
 
 interface VoiceVisualizerProps {
-  audioData: Uint8Array;
-  isListening: boolean;
+  analyser: AnalyserNode;
 }
 
 function drawRoundedRect(
@@ -26,24 +25,8 @@ function drawRoundedRect(
   ctx.fill();
 }
 
-const VoiceVisualizer: React.FC<VoiceVisualizerProps> = ({ audioData, isListening }) => {
+const VoiceVisualizer: React.FC<VoiceVisualizerProps> = ({ analyser }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const animationFrameIdRef = useRef<number | null>(null);
-
-  const audioDataRef = useRef(audioData);
-  const isListeningRef = useRef(isListening);
-  const barHeightsHistoryRef = useRef<number[]>([]);
-
-  useEffect(() => {
-    audioDataRef.current = audioData;
-  }, [audioData]);
-
-  useEffect(() => {
-    isListeningRef.current = isListening;
-    if (!isListening) {
-      barHeightsHistoryRef.current = [];
-    }
-  }, [isListening]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -60,19 +43,14 @@ const VoiceVisualizer: React.FC<VoiceVisualizerProps> = ({ audioData, isListenin
 
     const SENSITIVITY_FACTOR = 40;
     const LINEAR_WEIGHT = 0.15;
-    
-    const draw = () => {
-      if (!isListeningRef.current) {
-        animationFrameIdRef.current = null;
-        requestAnimationFrame(() => {
-             if(canvasRef.current) {
-                const ctx = canvasRef.current.getContext('2d');
-                ctx?.clearRect(0, 0, canvasRef.current.width, canvasRef.current.height);
-             }
-        });
-        return;
-      }
 
+    // Read the microphone directly into a reusable buffer. Sampling should
+    // never cause the composer to render while the user types.
+    const samples = new Uint8Array(analyser.frequencyBinCount);
+    const history: number[] = [];
+    let frame: number;
+    const draw = () => {
+      if (analyser.context.state === 'closed') return;
       const { width, height } = canvas;
       context.clearRect(0, 0, width, height);
       
@@ -81,9 +59,9 @@ const VoiceVisualizer: React.FC<VoiceVisualizerProps> = ({ audioData, isListenin
       gradient.addColorStop(0.7, '#2dd4bf');
       context.fillStyle = gradient;
 
-      const currentAudioData = audioDataRef.current;
-      const sum = currentAudioData.reduce((acc, val) => acc + Math.abs(val - 128), 0);
-      const avgAmplitude = currentAudioData.length > 0 ? sum / currentAudioData.length : 0;
+      analyser.getByteTimeDomainData(samples);
+      const sum = samples.reduce((acc, val) => acc + Math.abs(val - 128), 0);
+      const avgAmplitude = sum / samples.length;
       
       const normalizedAmplitude = avgAmplitude / 128;
       const logScaled = Math.log1p(normalizedAmplitude * SENSITIVITY_FACTOR) / Math.log1p(SENSITIVITY_FACTOR);
@@ -93,8 +71,6 @@ const VoiceVisualizer: React.FC<VoiceVisualizerProps> = ({ audioData, isListenin
       const targetHeight = hybridScaled * maxHeight + MIN_BAR_HEIGHT;
       const clampedTargetHeight = Math.min(targetHeight, maxHeight);
 
-      const history = barHeightsHistoryRef.current;
-      
       const lastHeight = history[0] || MIN_BAR_HEIGHT;
       const smoothedNewHeight = lastHeight + (clampedTargetHeight - lastHeight) * SMOOTHING_FACTOR;
       
@@ -105,56 +81,31 @@ const VoiceVisualizer: React.FC<VoiceVisualizerProps> = ({ audioData, isListenin
         history.pop();
       }
 
-      // Draw bars without opacity/fade effect
       for (let i = 0; i < history.length; i++) {
         const barHeight = Math.max(history[i], MIN_BAR_HEIGHT);
         const y = (height - barHeight) / 2;
         const x = width - (i * BAR_SPACING) - BAR_WIDTH;
         
-        if (x + BAR_WIDTH < 0) {
-            continue;
-        }
-
-        // Removed: context.globalAlpha = opacity;
         drawRoundedRect(context, x, y, BAR_WIDTH, barHeight, BAR_WIDTH / 2);
       }
-      // Removed: context.globalAlpha = 1.0;
-      
-      animationFrameIdRef.current = requestAnimationFrame(draw);
-    };
-
-    const startAnimation = () => {
-      if (!animationFrameIdRef.current && isListeningRef.current) {
-        barHeightsHistoryRef.current = [];
-        animationFrameIdRef.current = requestAnimationFrame(draw);
-      }
+      frame = requestAnimationFrame(draw);
     };
     
     const resizeObserver = new ResizeObserver(() => {
-        if (!canvasRef.current) return;
-        const { width, height } = canvasRef.current.getBoundingClientRect();
-        const dpr = window.devicePixelRatio || 1;
-        canvasRef.current.width = width * dpr;
-        canvasRef.current.height = height * dpr;
-        const maxBars = Math.floor(canvasRef.current.width / BAR_SPACING);
-        if (barHeightsHistoryRef.current.length > maxBars) {
-            barHeightsHistoryRef.current = barHeightsHistoryRef.current.slice(0, maxBars);
-        }
+      const { width, height } = canvas.getBoundingClientRect();
+      const dpr = window.devicePixelRatio || 1;
+      canvas.width = width * dpr;
+      canvas.height = height * dpr;
     });
     resizeObserver.observe(canvas);
 
-    if (isListening) {
-      startAnimation();
-    }
+    frame = requestAnimationFrame(draw);
 
     return () => {
       resizeObserver.disconnect();
-      if (animationFrameIdRef.current) {
-        cancelAnimationFrame(animationFrameIdRef.current);
-        animationFrameIdRef.current = null;
-      }
+      cancelAnimationFrame(frame);
     };
-  }, [isListening]);
+  }, [analyser]);
   
   return <canvas ref={canvasRef} className="w-full h-full" aria-hidden="true" />;
 };

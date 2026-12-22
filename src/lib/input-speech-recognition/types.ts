@@ -1,26 +1,14 @@
-export type RecognitionStatus = 'idle' | 'listening' | 'processing' | 'error';
-
+/** One browser update: commit the new final text, then replace the live preview. */
 export interface RecognitionResult {
-  transcript: string;
-  isFinal: boolean;
+  finalized: string;
+  interim: string;
 }
 
 export interface SpeechRecognitionProvider {
-  /**
-   * Starts the speech recognition process.
-   * This might involve opening a microphone stream or starting a connection.
-   */
-  start(): void;
-
-  /**
-   * Stops the speech recognition process.
-   * For real-time providers, this stops listening.
-   * For post-recording providers, this may trigger the processing step.
-   */
+  start(track: MediaStreamTrack): void;
   stop(): void;
 
-  // --- Event Handlers ---
-  onStatusChange: (status: RecognitionStatus) => void;
+  onEnd: () => void;
   onResult: (result: RecognitionResult) => void;
   onError: (error: Error) => void;
 }

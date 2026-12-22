@@ -6,10 +6,8 @@ import { SidebarInset, SidebarProvider } from '@/components/ui/sidebar';
 import { usePathname } from 'next/navigation';
 
 /**
- * Routes whose pages render their own header. The chat page owns its header so
- * it can bridge live chat context (for "share visible thread"); the home and
- * temporary pages own theirs to supply header actions. Every other route falls
- * back to the default brand header below.
+ * The chat workspace owns a persistent header across home, temporary and
+ * saved chats. Other routes use the default brand header below.
  */
 function routeOwnsHeader(pathname: string | null): boolean {
   if (!pathname) return false;

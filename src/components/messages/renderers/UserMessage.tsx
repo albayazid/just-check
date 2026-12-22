@@ -76,9 +76,9 @@ const MessageImage = memo(function MessageImage({
           canClick && 'cursor-pointer hover:opacity-90 transition-opacity'
         )}
       >
-        {isResolving ? (
+        {isResolving || (!conversationId && !shareToken && !resolvedUrl) ? (
           <div className="w-24 h-24 flex items-center justify-center bg-muted">
-            <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+            <Loader2 aria-label={filename || 'Preparing image'} className="h-6 w-6 motion-safe:animate-spin text-muted-foreground" />
           </div>
         ) : error ? (
           <div className="w-24 h-24 flex items-center justify-center bg-muted text-destructive text-xs p-2">

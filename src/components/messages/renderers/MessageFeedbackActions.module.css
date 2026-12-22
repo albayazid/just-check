@@ -1,0 +1,30 @@
+/* Position against the full form. Only the visible card can scroll, and only
+   when even the better of the two placements is too short. */
+.panel {
+  height: var(--reaction-height);
+  pointer-events: none;
+}
+
+.surface {
+  height: min(var(--reaction-height), var(--radix-popover-content-available-height));
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  pointer-events: auto;
+}
+
+.panel[data-side="top"] .surface {
+  translate: 0 max(0px, var(--reaction-height) - var(--radix-popover-content-available-height));
+}
+
+/* Radix moves its fixed wrapper, not the dialog. Limit easing to intentional
+   view changes so scrolling and viewport resizes still track the thumb. */
+@media (prefers-reduced-motion: no-preference) {
+  [data-radix-popper-content-wrapper]:has(> .panel > .surface[data-changing]) {
+    transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .surface[data-changing] {
+    overflow: hidden;
+    transition: height 220ms cubic-bezier(0.22, 1, 0.36, 1), translate 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+}

@@ -75,7 +75,7 @@ import { FolderDialog } from '@/components/folder-dialog';
 import { DeleteConversationDialog } from '@/components/conversations/delete-conversation-dialog';
 import { MoveToFolderDialog } from '@/components/conversations/move-to-folder-dialog';
 import { ShareDialog } from '@/components/chat/share-dialog';
-import { useActiveChatId } from '@/hooks/use-active-chat-id';
+import { NEW_CHAT_EVENT, useActiveChatId } from '@/hooks/use-active-chat-id';
 import type { StoredConversation, ConversationFolder } from '@/lib/chat-history';
 
 const MENU_ACTION_HOVER_REVEAL =
@@ -193,7 +193,12 @@ function ChatSidebar() {
   }, [isMobile, setOpenMobile]);
 
   const navigate = useCallback((href: string) => {
-    router.push(href);
+    // During first send the workspace can still be at the home URL.
+    if (href === '/' && window.location.pathname === '/') {
+      window.dispatchEvent(new Event(NEW_CHAT_EVENT));
+    } else {
+      router.push(href);
+    }
     closeMobile();
   }, [router, closeMobile]);
 

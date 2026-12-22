@@ -3,16 +3,28 @@ import { auth } from '@clerk/nextjs/server';
 import { getSupabaseAdminClient } from '@/lib/supabase-client.server';
 import { messageFeedbackChangeRatelimit, messageFeedbackGetRatelimit } from '@/lib/ratelimit';
 import { z } from 'zod';
+import { messageFeedbackSchema } from '@/lib/conversation-history/message-feedback';
 
 const paramsSchema = z.object({
   messageId: z.string().uuid(),
 });
 
-const feedbackBodySchema = z.object({
-  type: z.enum(['like', 'dislike']),
-  presets: z.array(z.string()).default([]),
-  comment: z.string().nullable().default(null),
-});
+// The admin client bypasses RLS. Verify the owning chat's persisted privacy
+// state even for requests from older clients that allowed private reactions.
+async function canRateMessage(messageId: string, userId: string) {
+  const { data, error } = await getSupabaseAdminClient()
+    .from('messages')
+    .select('id,conversations!messages_conversation_id_fkey!inner(id)')
+    .eq('id', messageId)
+    .eq('sender_type', 'assistant')
+    .is('deleted_at', null)
+    .eq('conversations.clerk_user_id', userId)
+    .eq('conversations.is_temporary', false)
+    .is('conversations.deleted_at', null)
+    .maybeSingle();
+  if (error) throw error;
+  return !!data;
+}
 
 /**
  * GET /api/message-feedback/[messageId]
@@ -39,6 +51,9 @@ export async function GET(
 
     const { messageId } = paramsSchema.parse(await params);
 
+    if (!await canRateMessage(messageId, clerkUserId)) {
+      return NextResponse.json({ error: 'Message not found' }, { status: 404 });
+    }
     const supabase = getSupabaseAdminClient();
 
     // Fetch feedback for the current user and message
@@ -97,7 +112,7 @@ export async function POST(
 
     const { messageId } = paramsSchema.parse(await params);
 
-    const parsed = feedbackBodySchema.safeParse(await req.json());
+    const parsed = messageFeedbackSchema.safeParse(await req.json());
     if (!parsed.success) {
       return NextResponse.json(
         { error: 'Invalid request body', details: parsed.error.issues.map(i => `${i.path.join('.')}: ${i.message}`) },
@@ -105,54 +120,20 @@ export async function POST(
       );
     }
 
-    const { type, presets, comment } = parsed.data;
-
-    const supabase = getSupabaseAdminClient();
-
-    // Build feedback JSONB object
-    const feedbackData = { type, presets, comment };
-
-    // Check if feedback already exists
-    const { data: existing } = await supabase
-      .from('message_feedback')
-      .select('id')
-      .eq('message_id', messageId)
-      .eq('clerk_user_id', clerkUserId)
-      .single();
-
-    let result;
-
-    if (existing) {
-      // Update existing feedback
-      const { data, error } = await supabase
-        .from('message_feedback')
-        .update({ feedback: feedbackData })
-        .eq('id', existing.id)
-        .select('*')
-        .single();
-
-      if (error) {
-        throw new Error(`Failed to update feedback: ${error.message}`);
-      }
-      result = data;
-    } else {
-      // Create new feedback
-      const { data, error } = await supabase
-        .from('message_feedback')
-        .insert({
-          message_id: messageId,
-          clerk_user_id: clerkUserId,
-          feedback: feedbackData,
-        })
-        .select('*')
-        .single();
-
-      if (error) {
-        throw new Error(`Failed to create feedback: ${error.message}`);
-      }
-      result = data;
+    if (!await canRateMessage(messageId, clerkUserId)) {
+      return NextResponse.json({ error: 'Message not found' }, { status: 404 });
     }
 
+    const { data: result, error } = await getSupabaseAdminClient()
+      .from('message_feedback')
+      .upsert({
+        message_id: messageId,
+        clerk_user_id: clerkUserId,
+        feedback: parsed.data,
+      }, { onConflict: 'message_id,clerk_user_id' })
+      .select('*')
+      .single();
+    if (error) throw error;
     return NextResponse.json(result);
   } catch (error) {
     if (error instanceof z.ZodError) {
@@ -193,6 +174,9 @@ export async function DELETE(
 
     const { messageId } = paramsSchema.parse(await params);
 
+    if (!await canRateMessage(messageId, clerkUserId)) {
+      return NextResponse.json({ error: 'Message not found' }, { status: 404 });
+    }
     const supabase = getSupabaseAdminClient();
 
     // Delete feedback for the current user and message

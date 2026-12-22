@@ -51,6 +51,7 @@ describe('classifyChatError', () => {
     expect(classifyChatError(routeError({ code: ChatErrorCode.INSUFFICIENT_ALLOWANCE }))).toBe('allowance');
     expect(classifyChatError(routeError({ code: ChatErrorCode.UNAUTHORIZED }))).toBe('auth');
     expect(classifyChatError(routeError({ code: ChatErrorCode.CONVERSATION_NOT_FOUND }))).toBe('not-found');
+    expect(classifyChatError(routeError({ code: ChatErrorCode.CHAT_ALREADY_SAVED }))).toBe('already-saved');
     expect(classifyChatError(routeError({ code: ChatErrorCode.RATE_LIMITED }))).toBe('rate-limit');
   });
 
@@ -88,7 +89,7 @@ describe('classifyChatError', () => {
 
 describe('chatErrorMessage', () => {
   it('returns a non-empty message for every kind', () => {
-    const kinds = ['allowance', 'auth', 'network', 'rate-limit', 'not-found', 'generic'] as const;
+    const kinds = ['allowance', 'auth', 'network', 'rate-limit', 'not-found', 'already-saved', 'generic'] as const;
     for (const kind of kinds) {
       expect(chatErrorMessage(kind).length).toBeGreaterThan(0);
     }

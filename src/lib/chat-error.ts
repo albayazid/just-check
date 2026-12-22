@@ -17,6 +17,7 @@ export type ChatErrorKind =
   | 'allowance'
   | 'auth'
   | 'not-found'
+  | 'already-saved'
   | 'rate-limit'
   | 'network'
   | 'generic';
@@ -26,6 +27,7 @@ export const ChatErrorCode = {
   INSUFFICIENT_ALLOWANCE: 'INSUFFICIENT_ALLOWANCE',
   UNAUTHORIZED: 'UNAUTHORIZED',
   CONVERSATION_NOT_FOUND: 'CONVERSATION_NOT_FOUND',
+  CHAT_ALREADY_SAVED: 'CHAT_ALREADY_SAVED',
   RATE_LIMITED: 'RATE_LIMITED',
   INVALID_REQUEST: 'INVALID_REQUEST',
   VALIDATION_FAILED: 'VALIDATION_FAILED',
@@ -86,6 +88,8 @@ export function classifyChatError(
         return 'auth';
       case ChatErrorCode.CONVERSATION_NOT_FOUND:
         return 'not-found';
+      case ChatErrorCode.CHAT_ALREADY_SAVED:
+        return 'already-saved';
       case ChatErrorCode.RATE_LIMITED:
         return 'rate-limit';
       default:
@@ -129,6 +133,8 @@ export function chatErrorMessage(kind: ChatErrorKind): string {
       return 'Too many messages — please wait a moment.';
     case 'not-found':
       return 'This conversation is no longer available.';
+    case 'already-saved':
+      return 'This chat was saved. Your message wasn’t sent.';
     default:
       return 'Something went wrong sending your message.';
   }

@@ -8,16 +8,19 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
-import { useState, useRef, useEffect, useCallback, useLayoutEffect } from "react";
+import { useState, useRef, useEffect, useCallback, useLayoutEffect, useSyncExternalStore } from "react";
+import { useStore } from "zustand";
 import { motion, AnimatePresence } from "framer-motion";
 import Link from "next/link";
 import { toast } from "sonner";
-import { useSpeechRecognition } from "@/hooks/use-speech-recognition";
+import { useVoiceInput } from "@/hooks/use-voice-input";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { useIsTouchDevice } from "@/hooks/use-touch-device";
 import { useAttachmentUrl } from "@/hooks/use-attachment-url";
 import { isWebSpeechRecognitionSupported } from "@/lib/input-speech-recognition/providers/web-speech-api";
 import { useInputModality } from "@/hooks/use-input-modality";
+import type { ChatAttachment } from "@/stores/message-store";
+import { createChatDraft, type AttachedFile } from "@/stores/chat-draft";
 import VoiceVisualizer from "./voice-visualizer";
 import {
   Plus,
@@ -62,19 +65,16 @@ import {
 // TODO || P8: Suggestion: Consider making this configurable via props or environment
 const MAX_FILES = 5;
 
+// Speech support is fixed for this browser, but unknown during server rendering.
+const subscribeToVoiceSupport = () => () => {};
+
 // Per-mode trigger/list icon. Falls back to Sparkles for unmapped or Default.
 const MODE_ICONS: Record<string, typeof Sparkles> = {
   study: GraduationCap,
 };
 
-interface ChatInputAttachment {
-  url: string;
-  originalName: string;
-  mimeType: string;
-}
-
 interface ChatInputProps extends Omit<React.HTMLAttributes<HTMLDivElement>, 'onSubmit'> {
-  onSubmit?: (message: string, attachments?: ChatInputAttachment[]) => void;
+  onSubmit?: (message: string, attachments?: ChatAttachment[]) => void;
   isLoading?: boolean;
   isAiGenerating?: boolean;
   onStopGenerating?: () => void;
@@ -108,17 +108,20 @@ interface ChatInputProps extends Omit<React.HTMLAttributes<HTMLDivElement>, 'onS
   /** Pre-populated input text (for edit mode) */
   initialValue?: string;
   /** Already-uploaded attachments to show as removable (for edit mode) */
-  existingAttachments?: ChatInputAttachment[];
+  existingAttachments?: ChatAttachment[];
   /** Cancel callback — enables edit mode (Cancel button, Escape key, hides model/voice) */
   onCancel?: () => void;
 }
-interface AttachedFile {
-  id: string;
-  file: File;
-  uploadStatus: 'pending' | 'uploading' | 'success' | 'error';
-  uploadProgress?: number;
-  uploadResult?: ChatInputAttachment;
-  error?: string;
+
+// Preview URLs belong to the rendered image.
+function ImagePreview({ file }: { file: File }) {
+  const attach = useCallback((image: HTMLImageElement | null) => {
+    if (!image) return;
+    const url = URL.createObjectURL(file);
+    image.src = url;
+    return () => URL.revokeObjectURL(url);
+  }, [file]);
+  return <img ref={attach} alt={file.name} className="w-20 h-20 object-cover" />;
 }
 
 function ExistingAttachmentPreview({
@@ -126,7 +129,7 @@ function ExistingAttachmentPreview({
   onRemove,
   conversationId,
 }: {
-  attachment: ChatInputAttachment;
+  attachment: ChatAttachment;
   onRemove: () => void;
   conversationId?: string;
 }) {
@@ -230,14 +233,13 @@ export function ChatInput({
   conversationId,
   ...props
 }: ChatInputProps) {
-  const [inputValue, setInputValue] = useState(initialValue ?? "");
+  const [draft] = useState(() => createChatDraft(initialValue));
+  const { inputValue, attachedFiles } = useStore(draft);
   const [isRecording, setIsRecording] = useState(false);
   const [showAttachments, setShowAttachments] = useState(false);
-  const [attachedFiles, setAttachedFiles] = useState<AttachedFile[]>([]);
-  const [filePreviewUrls, setFilePreviewUrls] = useState<{ [id: string]: string }>({});
   const [isFocused, setIsFocused] = useState(false);
   const [showSuggestions, setShowSuggestions] = useState(false);
-  const [audioData, setAudioData] = useState(new Uint8Array(0));
+  const [voiceAnalyser, setVoiceAnalyser] = useState<AnalyserNode | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [isMobileModelDrawerOpen, setIsMobileModelDrawerOpen] = useState(false);
@@ -245,21 +247,24 @@ export function ChatInput({
   const [keptAttachments, setKeptAttachments] = useState(existingAttachments ?? []);
   const isMobile = useIsMobile();
   const isTouchDevice = useIsTouchDevice();
-  const attachedFilesRef = useRef<AttachedFile[]>([]);
   const dragCounterRef = useRef(0);
 
-  const isVoiceSupported = isWebSpeechRecognitionSupported();
+  const isVoiceSupported = useSyncExternalStore(subscribeToVoiceSupport, isWebSpeechRecognitionSupported, () => false);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const imageFileInputRef = useRef<HTMLInputElement>(null);
   const generalFileInputRef = useRef<HTMLInputElement>(null);
   const attachmentsRef = useRef<HTMLDivElement>(null);
   const suggestionsRef = useRef<HTMLDivElement>(null);
-  const audioContextRef = useRef<AudioContext | null>(null);
-  const analyserRef = useRef<AnalyserNode | null>(null);
-  const dataArrayRef = useRef<Uint8Array | null>(null);
-  const mediaStreamRef = useRef<MediaStream | null>(null);
-  const animationFrameRef = useRef<number | null>(null);
+
+  const handleDictationEnd = useCallback((error?: Error) => {
+    setIsRecording(false);
+    if (error) toast.error('Voice input stopped. Please try again.');
+  }, []);
+  const {
+    startDictation, stopDictation, interrupt, handleManualInput, checkSelection,
+    onCompositionStart, onCompositionEnd,
+  } = useVoiceInput({ draft, textareaRef, onEnd: handleDictationEnd });
 
   const innerAttachmentsRef = useRef<HTMLDivElement>(null);
   const [animatedHeight, setAnimatedHeight] = useState<number | 'auto'>(0);
@@ -269,10 +274,15 @@ export function ChatInput({
     if (textareaRef.current) {
       const textarea = textareaRef.current;
       textarea.style.height = 'auto';
-      const newHeight = Math.min(textarea.scrollHeight, 150);
+      const contentHeight = textarea.scrollHeight;
+      const newHeight = Math.min(contentHeight, 150);
       textarea.style.height = `${newHeight}px`;
+      // Unlike a keystroke, a speech update doesn't scroll the caret into view.
+      if (isRecording && contentHeight > newHeight && textarea.selectionStart === inputValue.length) {
+        textarea.scrollTop = contentHeight;
+      }
     }
-  }, [inputValue]);
+  }, [inputValue, isRecording]);
 
   // #region This codeblock is responsible for auto focus on load. If you want to remove auto focus, just delete this block.
   // Auto-focus on the textarea when the component mounts
@@ -287,8 +297,6 @@ export function ChatInput({
 
   // Handle dynamic height of attachment preview
   useLayoutEffect(() => {
-    attachedFilesRef.current = attachedFiles;
-
     const hasAnyAttachments = attachedFiles.length > 0 || keptAttachmentsCount > 0;
     if (hasAnyAttachments) {
       if (innerAttachmentsRef.current) {
@@ -371,7 +379,7 @@ export function ChatInput({
     // Required to allow drop
   }, []);
 
-  const handleDrop = useCallback((e: React.DragEvent) => {
+  const handleDrop = (e: React.DragEvent) => {
     e.preventDefault();
     e.stopPropagation();
     setIsDragging(false);
@@ -385,10 +393,10 @@ export function ChatInput({
       }
       processFiles(files);
     }
-  }, [canUploadFile, showFileUploadBlockedToast]);
+  };
 
   // Handle paste (copy-paste file upload)
-  const handlePaste = useCallback((e: React.ClipboardEvent) => {
+  const handlePaste = (e: React.ClipboardEvent) => {
     // clipboardData.files is more reliable for multi-file pastes from file explorer
     const filesFromList = Array.from(e.clipboardData.files);
 
@@ -423,7 +431,7 @@ export function ChatInput({
       }
       processFiles(files);
     }
-  }, [canUploadFile, showFileUploadBlockedToast]);
+  };
 
   const processFiles = async (files: File[]) => {
     if (!canUploadFile) {
@@ -431,9 +439,7 @@ export function ChatInput({
       return;
     }
 
-    const newPreviewUrls: { [id: string]: string } = {};
-
-    const currentAttachedFiles = attachedFilesRef.current;
+    const currentAttachedFiles = draft.getState().attachedFiles;
     const uniqueNewFiles = files.filter(newFile =>
       !currentAttachedFiles.some(existingFile =>
         existingFile.file.name === newFile.name && existingFile.file.size === newFile.size
@@ -473,17 +479,7 @@ export function ChatInput({
       uploadStatus: 'pending',
     }));
 
-    filesWithIds.forEach(fileWithId => {
-      const preview = createFilePreview(fileWithId.file);
-      if (preview) {
-        newPreviewUrls[fileWithId.id] = preview;
-      }
-    });
-
-    const nextAttachedFiles = [...currentAttachedFiles, ...filesWithIds];
-    attachedFilesRef.current = nextAttachedFiles;
-    setAttachedFiles(nextAttachedFiles);
-    setFilePreviewUrls(prev => ({ ...prev, ...newPreviewUrls }));
+    draft.setState({ attachedFiles: [...currentAttachedFiles, ...filesWithIds] });
 
     if (onAttachmentUpload) {
       onAttachmentUpload(filesWithIds.map(f => f.file));
@@ -494,33 +490,16 @@ export function ChatInput({
 
   // Enhanced input handling with debounced suggestions
   const handleInputChange = useCallback((event: React.ChangeEvent<HTMLTextAreaElement>) => {
+    handleManualInput(event);
     const value = event.target.value;
-    setInputValue(value);
+    draft.setState({ inputValue: value });
 
     if (value.trim() && suggestions.length > 0) {
       setShowSuggestions(true);
     } else {
       setShowSuggestions(false);
     }
-  }, [suggestions]);
-
-  // Cleanup preview URLs when component unmounts or files change
-  useEffect(() => {
-    return () => {
-      Object.values(filePreviewUrls).forEach(url => {
-        if (url.startsWith('blob:')) {
-          URL.revokeObjectURL(url);
-        }
-      });
-    };
-  }, [filePreviewUrls]);
-
-  const createFilePreview = (file: File): string => {
-    if (file.type.startsWith('image/')) {
-      return URL.createObjectURL(file);
-    }
-    return '';
-  };
+  }, [draft, handleManualInput, suggestions]);
 
   const getFileIcon = (file: File) => {
     if (file.type.startsWith('image/')) return Image;
@@ -587,18 +566,8 @@ export function ChatInput({
       const processedAttachments = [...keptExisting, ...newAttachments];
 
       onSubmit?.(inputValue.trim(), processedAttachments.length > 0 ? processedAttachments : undefined);
-      if (!onCancel) setInputValue('');
-
-      // Cleanup blob URLs
-      Object.values(filePreviewUrls).forEach(url => {
-        if (url.startsWith('blob:')) {
-          URL.revokeObjectURL(url);
-        }
-      });
-
-      attachedFilesRef.current = [];
-      setAttachedFiles([]);
-      setFilePreviewUrls({});
+      setIsRecording(false);
+      draft.setState({ inputValue: onCancel ? inputValue : '', attachedFiles: [] });
       setKeptAttachments(existingAttachments ?? []);
       setShowAttachments(false);
       setShowSuggestions(false);
@@ -609,12 +578,12 @@ export function ChatInput({
       setUploadError(error instanceof Error ? error.message : 'Submit failed');
       // Don't cleanup on error - keep attachments for retry
     }
-  }, [inputValue, isLoading, isAiGenerating, isLoadingAllowance, hasAllowance, isOverLimit, onSubmit, attachedFiles, filePreviewUrls, hasContent, hasUploadsInProgress, hasFailedUploads, keptAttachments, onCancel]);
+  }, [draft, inputValue, isLoading, isAiGenerating, isLoadingAllowance, hasAllowance, isOverLimit, onSubmit, attachedFiles, hasContent, hasUploadsInProgress, hasFailedUploads, keptAttachments, existingAttachments, onCancel]);
 
   const inputModality = useInputModality()
 
   const handleKeyDown = (event: React.KeyboardEvent) => {
-    if (event.key === 'Enter' && !event.shiftKey) {
+    if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
       if (inputModality !== "touch") {
         event.preventDefault();
         handleSubmit();
@@ -651,85 +620,43 @@ export function ChatInput({
     setIsMobileAdvancedDrawerOpen(true);
   }, []);
 
-  const stopAudioProcessing = useCallback(() => {
-    if (animationFrameRef.current) {
-      cancelAnimationFrame(animationFrameRef.current);
-      animationFrameRef.current = null;
-    }
-    if (mediaStreamRef.current) {
-      mediaStreamRef.current.getTracks().forEach(track => track.stop());
-      mediaStreamRef.current = null;
-    }
-    if (audioContextRef.current && audioContextRef.current.state !== 'closed') {
-      audioContextRef.current.close();
-      audioContextRef.current = null;
-    }
-    setAudioData(new Uint8Array(0));
-  }, []);
-
-  const startAudioProcessing = useCallback(async () => {
-    try {
-      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-        console.error("Media Devices API not supported.");
+  useEffect(() => {
+    if (!isRecording) return;
+    let cancelled = false;
+    let stream: MediaStream | undefined;
+    let context: AudioContext | undefined;
+    const startAudioProcessing = async () => {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      // Sending or stopping can end the recording before permission is granted.
+      if (cancelled) {
+        stream.getTracks().forEach(track => track.stop());
         return;
       }
-
-      mediaStreamRef.current = await navigator.mediaDevices.getUserMedia({ audio: true });
-      audioContextRef.current = new (window.AudioContext || (window as any).webkitAudioContext)();
-      analyserRef.current = audioContextRef.current.createAnalyser();
-      analyserRef.current.fftSize = 256;
-
-      const source = audioContextRef.current.createMediaStreamSource(mediaStreamRef.current);
-      source.connect(analyserRef.current);
-
-      dataArrayRef.current = new Uint8Array(analyserRef.current.frequencyBinCount);
-
-      // In your startAudioProcessing function
-      const processAudio = () => {
-        if (analyserRef.current && dataArrayRef.current) {
-          // FIX: Add a type assertion to satisfy the strict type definition
-          analyserRef.current.getByteTimeDomainData(dataArrayRef.current as Uint8Array<ArrayBuffer>);
-          setAudioData(new Uint8Array(dataArrayRef.current));
-        }
-        animationFrameRef.current = requestAnimationFrame(processAudio);
-      };
-
-      animationFrameRef.current = requestAnimationFrame(processAudio);
-
-    } catch (err) {
-      console.error("Error accessing microphone:", err);
-      setIsRecording(false);
-    }
-  }, []);
-
-  const {
-    start: startSpeechRecognition,
-    stop: stopSpeechRecognition,
-    transcript,
-  } = useSpeechRecognition({ providerName: 'web-speech' });
-
-  // Update input with transcript
-  useEffect(() => {
-    if (transcript) {
-      setInputValue(transcript);
-    }
-  }, [transcript]);
-
-  // Main effect to orchestrate audio processing and speech recognition
-  useEffect(() => {
-    // This effect should only run when isRecording is true.
-    if (isRecording) {
-      startAudioProcessing();
-      startSpeechRecognition();
-
-      // The returned cleanup function is the key.
-      // It will run when `isRecording` becomes false or when the component unmounts.
-      return () => {
-        stopAudioProcessing();
-        stopSpeechRecognition();
-      };
-    }
-  }, [isRecording, startAudioProcessing, stopAudioProcessing, startSpeechRecognition, stopSpeechRecognition]);
+      const [track] = stream.getAudioTracks();
+      if (!track) throw new Error("Microphone has no audio track.");
+      const AudioContextConstructor = window.AudioContext ||
+        (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AudioContextConstructor) throw new Error("Audio recording is not supported.");
+      context = new AudioContextConstructor();
+      const analyser = context.createAnalyser();
+      analyser.fftSize = 256;
+      context.createMediaStreamSource(stream).connect(analyser);
+      setVoiceAnalyser(analyser);
+      startDictation(track);
+    };
+    startAudioProcessing().catch((error) => {
+      if (cancelled) return;
+      console.error("Error accessing microphone:", error);
+      handleDictationEnd(error);
+    });
+    return () => {
+      cancelled = true;
+      stopDictation();
+      stream?.getTracks().forEach(track => track.stop());
+      if (context && context.state !== 'closed') void context.close();
+      setVoiceAnalyser(null);
+    };
+  }, [isRecording, startDictation, stopDictation, handleDictationEnd]);
 
   const toggleRecording = useCallback(() => {
     setIsRecording(prev => !prev);
@@ -761,9 +688,12 @@ export function ChatInput({
   };
 
   const uploadFile = async (fileWithId: AttachedFile) => {
-    setAttachedFiles(prev => prev.map(f => 
-      f.id === fileWithId.id ? { ...f, uploadStatus: 'uploading' as const } : f
-    ));
+    const updateFile = (changes: Partial<AttachedFile>) => {
+      draft.setState(({ attachedFiles }) => ({
+        attachedFiles: attachedFiles.map(f => f.id === fileWithId.id ? { ...f, ...changes } : f),
+      }));
+    };
+    updateFile({ uploadStatus: 'uploading', error: undefined });
 
     try {
       const formData = new FormData();
@@ -782,27 +712,18 @@ export function ChatInput({
       const result = await response.json();
       const uploadedFile = result.files[0];
 
-      setAttachedFiles(prev => prev.map(f => 
-        f.id === fileWithId.id ? { 
-          ...f, 
-          uploadStatus: 'success' as const,
-          uploadResult: {
-            url: uploadedFile.attachmentUrl,
-            originalName: uploadedFile.originalName,
-            mimeType: uploadedFile.mimeType,
-          }
-        } : f
-      ));
+      updateFile({
+        uploadStatus: 'success',
+        uploadResult: {
+          url: uploadedFile.attachmentUrl,
+          originalName: uploadedFile.originalName,
+          mimeType: uploadedFile.mimeType,
+        },
+      });
     } catch (error) {
       console.error('Upload error:', error);
       const errorMessage = error instanceof Error ? error.message : 'Upload failed';
-      setAttachedFiles(prev => prev.map(f => 
-        f.id === fileWithId.id ? { 
-          ...f, 
-          uploadStatus: 'error' as const,
-          error: errorMessage
-        } : f
-      ));
+      updateFile({ uploadStatus: 'error', error: errorMessage });
       toast.error('File upload failed', {
         description: `${fileWithId.file.name}: ${errorMessage}`,
       });
@@ -810,25 +731,14 @@ export function ChatInput({
   };
 
   const removeAttachment = (idToRemove: string) => {
-    const fileToRemove = attachedFilesRef.current.find(f => f.id === idToRemove);
-    if (!fileToRemove) return;
-
-    if (filePreviewUrls[idToRemove] && filePreviewUrls[idToRemove].startsWith('blob:')) {
-      URL.revokeObjectURL(filePreviewUrls[idToRemove]);
-    }
-
-    const nextAttachedFiles = attachedFilesRef.current.filter(f => f.id !== idToRemove);
-    attachedFilesRef.current = nextAttachedFiles;
-    setAttachedFiles(nextAttachedFiles);
-    setFilePreviewUrls(prev => {
-      const newUrls = { ...prev };
-      delete newUrls[idToRemove];
-      return newUrls;
-    });
+    draft.setState(({ attachedFiles }) => ({
+      attachedFiles: attachedFiles.filter(f => f.id !== idToRemove),
+    }));
   };
 
   const handleSuggestionClick = (suggestion: string) => {
-    setInputValue(suggestion);
+    interrupt();
+    draft.setState({ inputValue: suggestion });
     setShowSuggestions(false);
     textareaRef.current?.focus();
   };
@@ -985,7 +895,6 @@ export function ChatInput({
                         );
                       })}
                       {attachedFiles.map(({ id, file, uploadStatus, error }) => {
-                        const previewUrl = filePreviewUrls[id];
                         const FileIcon = getFileIcon(file);
                         const isImage = file.type.startsWith('image/');
 
@@ -1025,13 +934,9 @@ export function ChatInput({
                                 </Tooltip>
                               </div>
                             )}
-                            {isImage && previewUrl ? (
+                            {isImage ? (
                               <div className="relative">
-                                <img
-                                  src={previewUrl}
-                                  alt={file.name}
-                                  className="w-20 h-20 object-cover"
-                                />
+                                <ImagePreview file={file} />
                                 <div className="absolute inset-0 bg-linear-to-t from-black/70 via-transparent to-transparent" />
                                 <div className="absolute bottom-1 left-1.5 right-1.5 text-xs">
                                   <Tooltip>
@@ -1108,6 +1013,9 @@ export function ChatInput({
                 )}
                 value={inputValue}
                 onChange={handleInputChange}
+                onSelect={checkSelection}
+                onCompositionStart={onCompositionStart}
+                onCompositionEnd={onCompositionEnd}
                 onKeyDown={handleKeyDown}
                 onFocus={() => setIsFocused(true)}
                 onBlur={() => setTimeout(() => setIsFocused(false), 100)}
@@ -1452,6 +1360,8 @@ export function ChatInput({
                           "text-muted-foreground hover:text-foreground hover:bg-muted/80 rounded-xl transition-all duration-200 h-9 w-9",
                           isRecording && "bg-destructive/20 text-destructive animate-pulse ring-2 ring-destructive/30"
                         )}
+                        aria-label={isRecording ? "Stop recording" : "Start voice input"}
+                        onMouseDown={event => event.preventDefault()}
                         onClick={toggleRecording}
                       >
                         <Mic className="size-5" />
@@ -1493,6 +1403,7 @@ export function ChatInput({
                     <TooltipTrigger asChild>
                       <Button
                         size="sm"
+                        aria-label="Stop generating response"
                         onClick={handleStopGenerating}
                         className={cn(
                           "rounded-xl transition-all duration-300 h-9 w-9 p-0 shadow-lg",
@@ -1511,6 +1422,8 @@ export function ChatInput({
                     <TooltipTrigger asChild>
                       <Button
                         size="sm"
+                        aria-label={isLoading ? 'Sending message' : 'Send message'}
+                        onMouseDown={event => event.preventDefault()}
                         onClick={handleSubmit}
                         disabled={!canSubmit}
                         className={cn(
@@ -1521,7 +1434,7 @@ export function ChatInput({
                         )}
                       >
                         {!onCancel && isLoading ? (
-                          <div className="w-5 h-5 border-t-2 border-primary-foreground rounded-full animate-spin"></div>
+                          <span className="size-5 rounded-full border-2 border-current border-r-transparent motion-safe:animate-spin" />
                         ) : (
                           <ArrowUp className="size-5" />
                         )}
@@ -1559,11 +1472,12 @@ export function ChatInput({
                     <div className="flex items-center space-x-3 w-full mr-2">
                       <div className="w-2.5 h-2.5 bg-destructive rounded-full animate-pulse shrink-0" />
                       <div className="w-full h-8">
-                        <VoiceVisualizer isListening={isRecording} audioData={audioData} />
+                        {voiceAnalyser && <VoiceVisualizer analyser={voiceAnalyser} />}
                       </div>
                     </div>
                     <button
-                      onClick={toggleRecording}
+                      onClick={() => setIsRecording(false)}
+                      aria-label="Close voice input"
                       className="text-muted-foreground hover:text-foreground transition-colors shrink-0"
                     >
                       <X className="h-5 w-5" />

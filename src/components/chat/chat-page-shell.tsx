@@ -3,12 +3,13 @@
 import { useChat } from '@ai-sdk/react';
 import { useQueryClient } from '@tanstack/react-query';
 import { DefaultChatTransport, lastAssistantMessageIsCompleteWithToolCalls, type UIMessage } from 'ai';
-import { motion, AnimatePresence } from 'framer-motion';
+import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
 import { ChevronDown, WifiOff } from 'lucide-react';
 import { toast } from 'sonner';
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -19,7 +20,10 @@ import { ChatInput } from '@/components/chat-input';
 import { MessageRenderer } from '@/components/messages/renderers/MessageRenderer';
 import type { EditMessagePart } from '@/components/messages/renderers/UserMessage';
 import { useBranchSync } from '@/hooks/use-branch-sync';
+import { TEMPORARY_PATH } from '@/hooks/use-active-chat-id';
 import { getLastRealMessageId, type SiblingInfo } from '@/hooks/use-branch-state';
+import type { useMessages } from '@/hooks/use-messages';
+import type { useConversationFeedback } from '@/hooks/use-conversation-feedback';
 import { useOptimisticMessages } from '@/hooks/use-optimistic-messages';
 import {
   chatErrorMessage,
@@ -28,74 +32,32 @@ import {
 } from '@/lib/chat-error';
 import { executeClientTool } from '@/lib/tools/client-executors';
 import type { ClientMessageMetadata } from '@/lib/conversation-history/types';
+import type { ChatAttachment, ConversationStarter } from '@/stores/message-store';
+import type { TemporaryChatActionsProps } from './temporary-chat-actions';
 
-export type ChatPageShellAttachment = {
-  url: string;
-  originalName: string;
-  mimeType: string;
-};
-
-export type ChatPageShellPendingMessage = {
-  message: string;
-  attachments?: ChatPageShellAttachment[];
+type Turn = {
   UIModelId: string;
-  /** Ephemeral chat mode for this pending send (null = Default). */
-  mode?: string | null;
-  body?: Record<string, unknown>;
-};
-
-
-type SendRequestOptions = {
-  id?: string;
-  messages: UIMessage[];
-  body?: Record<string, unknown>;
-  trigger: string;
-  messageId?: string;
-};
-
-type ChatPageSendContext = {
-  text: string;
-  attachments?: ChatPageShellAttachment[];
-  currentUIModelId: string;
-  currentModeId: string | null;
-  displayedMessages: UIMessage[];
-  sendMessage: ReturnType<typeof useChat>['sendMessage'];
-  getLastRealMessageId: typeof getLastRealMessageId;
-};
-
-type ChatPageEditContext = {
-  parts: EditMessagePart[];
+  mode: string | null;
   previousMessageId: string | null;
-  currentUIModelId: string;
-  currentModeId: string | null;
-  sendMessage: ReturnType<typeof useChat>['sendMessage'];
-};
-
-type ChatPageRegenerateContext = {
-  messageId: string;
-  parentId: string | null;
-  currentUIModelId: string;
-  currentModeId: string | null;
-  regenerate: ReturnType<typeof useChat>['regenerate'];
+  isTemporary: boolean;
 };
 
 interface ChatPageShellProps {
-  chatId: string;
-  messagesData: { messages: UIMessage[] } | undefined;
-  prepareSendMessagesRequest: (options: SendRequestOptions) => {
-    body: Record<string, unknown>;
+  sessionId: string;
+  chatId: string | null;
+  ensureConversation: (firstTurn: ConversationStarter, isTemporaryTurn: boolean) => Promise<string>;
+  temporary?: {
+    actions: TemporaryChatActionsProps;
+    onTurnAccepted: () => void;
+    onAwaitingAcceptanceChange: (awaiting: boolean) => void;
+    onAlreadySaved: () => void;
+    sendingPaused: boolean;
   };
-  isLoadingHistory?: boolean;
+  sessionMessages: ReturnType<typeof useMessages>;
+  feedback: ReturnType<typeof useConversationFeedback>;
   historyContent?: ReactNode;
-  emptyState?: ReactNode;
-  extraLoading?: boolean;
-  pendingMessage?: ChatPageShellPendingMessage | null;
-  onPendingMessageConsumed?: () => void;
-  onSubmitMessage: (context: ChatPageSendContext) => void | Promise<void>;
-  onSubmitEditedMessage: (context: ChatPageEditContext) => void;
-  onSubmitRegeneratedMessage: (context: ChatPageRegenerateContext) => void;
-  canSendMessages: boolean;
-  canMutateMessages: boolean;
+  pendingFirstTurn: ConversationStarter | null;
+  onPendingFirstTurnConsumed: () => void;
   planId: string | undefined;
   hasAllowance: boolean | undefined;
   remainingPercentage: number;
@@ -105,7 +67,7 @@ interface ChatPageShellProps {
   onVisibleLeafChange?: (leafMessageId: string | null) => void;
 }
 
-function buildMessageParts(text: string, attachments?: ChatPageShellAttachment[]) {
+function buildMessageParts(text: string, attachments?: ChatAttachment[]) {
   const parts: Array<
     { type: 'text'; text: string } |
     { type: 'file'; url: string; mediaType: string; filename?: string }
@@ -124,20 +86,15 @@ function buildMessageParts(text: string, attachments?: ChatPageShellAttachment[]
 }
 
 export function ChatPageShell({
+  sessionId,
   chatId,
-  messagesData,
-  prepareSendMessagesRequest,
-  isLoadingHistory = false,
+  ensureConversation,
+  temporary,
+  sessionMessages,
+  feedback,
   historyContent,
-  emptyState,
-  extraLoading = false,
-  pendingMessage = null,
-  onPendingMessageConsumed,
-  onSubmitMessage,
-  onSubmitEditedMessage,
-  onSubmitRegeneratedMessage,
-  canSendMessages,
-  canMutateMessages,
+  pendingFirstTurn,
+  onPendingFirstTurnConsumed,
   planId,
   hasAllowance,
   remainingPercentage,
@@ -147,76 +104,31 @@ export function ChatPageShell({
   onVisibleLeafChange,
 }: ChatPageShellProps) {
   const queryClient = useQueryClient();
+  const {
+    queryKey: messagesQueryKey, data: messagesData, isPending: isLoadingHistory,
+    preserveTree, onTurnStarted, onTurnFinished,
+  } = sessionMessages;
+  const reduceMotion = useReducedMotion();
+  const sendingPaused = isLoadingHistory || !!temporary?.sendingPaused;
   const messagesContainerRef = useRef<HTMLDivElement>(null);
-  const messagesEndRef = useRef<HTMLDivElement>(null);
-  const isUserAtBottomRef = useRef(true);
-  const prevActivePathRef = useRef<string[]>([]);
+  const latestTurnRef = useRef<HTMLDivElement>(null);
+  const [anchorId, setAnchorId] = useState<string | null>(null);
   const [showScrollButton, setShowScrollButton] = useState(false);
 
-  // ---------------------------------------------------------------------------
-  // Ephemeral model & mode selections, owned here (never persisted to the
-  // conversation). Two seeding sources, both already available to the shell:
-  //
-  // 1. Handoff (home/temp first send): `pendingMessage` carries the model/mode
-  //    the user chose before this chat existed. Seed from it at mount so the
-  //    toggle matches turn 1 instead of snapping back to defaults (which left
-  //    the model picker and the mode toggle out of sync from message 2 on).
-  // 2. Reload recovery: when history loads, reflect the model & mode of the
-  //    most recent assistant reply, so reopening a chat restores the toggles.
-  //
-  // An explicit user pick always wins: once the user (or a carried handoff) has
-  // chosen, the flags below stop recovery from overriding it.
-  // ---------------------------------------------------------------------------
-  const [userPickedUIModel, setUserPickedUIModel] = useState(Boolean(pendingMessage));
-  const [userPickedMode, setUserPickedMode] = useState(Boolean(pendingMessage));
-
-  const [currentUIModelId, setCurrentUIModelId] = useState<string>(
-    pendingMessage?.UIModelId ?? initialUIModelId
-  );
-  const [currentModeId, setCurrentModeId] = useState<string | null>(
-    pendingMessage?.mode ?? null
-  );
-
-  // Reload recovery. Uses the React "adjust state when data changes" pattern
-  // (conditional setState during render) rather than an effect, so it can't
-  // cascade. Fires whenever the history snapshot reference changes.
-  const [historySnapshot, setHistorySnapshot] = useState(messagesData);
-  if (messagesData !== historySnapshot) {
-    setHistorySnapshot(messagesData);
-
-    // Walk back to the most recent assistant message that actually carries
-    // client metadata, skipping old/malformed ones that have neither model nor
-    // mode, so recovery falls back to an earlier well-formed reply.
-    const msgs = messagesData?.messages;
-    if (msgs && msgs.length > 0) {
-      for (let i = msgs.length - 1; i >= 0; i--) {
-        if (msgs[i].role !== 'assistant') continue;
-        const meta = msgs[i].metadata as ClientMessageMetadata | undefined;
-        if (!meta) continue;
-        const hasModel = !!meta.model_data?.UIModelId;
-        const hasMode = meta.mode !== undefined; // null is a real value (Default)
-        if (!hasModel && !hasMode) continue;
-
-        if (!userPickedUIModel && hasModel) {
-          setCurrentUIModelId(meta.model_data!.UIModelId);
-        }
-        if (!userPickedMode && hasMode) {
-          setCurrentModeId(meta.mode ?? null);
-        }
-        break;
-      }
+  // Recover selections from a reopened conversation only until the user picks
+  // a value. An explicit null mode means Default, not "restore from history".
+  const [modelChoice, handleUIModelChange] = useState(pendingFirstTurn?.UIModelId);
+  const [modeChoice, handleModeChange] = useState(pendingFirstTurn?.mode);
+  const restoredModelAndMode = useMemo(() => {
+    const history = messagesData?.messages ?? [];
+    for (let i = history.length - 1; i >= 0; i--) {
+      if (history[i].role !== 'assistant') continue;
+      const meta = history[i].metadata as ClientMessageMetadata | undefined;
+      if (meta?.model_data?.UIModelId || meta?.mode !== undefined) return meta;
     }
-  }
-
-  const handleUIModelChange = useCallback((id: string) => {
-    setUserPickedUIModel(true);
-    setCurrentUIModelId(id);
-  }, []);
-
-  const handleModeChange = useCallback((id: string | null) => {
-    setUserPickedMode(true);
-    setCurrentModeId(id);
-  }, []);
+  }, [messagesData]);
+  const currentUIModelId = modelChoice ?? restoredModelAndMode?.model_data?.UIModelId ?? initialUIModelId;
+  const currentModeId = modeChoice === undefined ? restoredModelAndMode?.mode ?? null : modeChoice;
 
   // ---------------------------------------------------------------------------
   // Failure recovery state.
@@ -236,23 +148,49 @@ export function ChatPageShell({
   // ---------------------------------------------------------------------------
   const lastErrorRef = useRef<Error | null>(null);
   const inFlightTriggerRef = useRef<'submit-message' | 'regenerate-message' | null>(null);
-  const [failedUserIds, setFailedUserIds] = useState<Set<string>>(new Set());
+  const turnRef = useRef<Turn | null>(null);
+  const [failedTurn, setFailedTurn] = useState<{ id: string; turn: Turn } | null>(null);
+  const failedUserIds = useMemo(() => new Set(failedTurn ? [failedTurn.id] : []), [failedTurn]);
   const [failedAssistantId, setFailedAssistantId] = useState<string | null>(null);
 
-  // Capture the request trigger per send so recovery knows whether a fresh user
-  // message was pushed (submit) vs. an existing turn was regenerated. Set in the
-  // send handlers below (not in the transport) so no ref is touched during render.
-
   const { messages, sendMessage, regenerate, status, stop, setMessages, addToolOutput, clearError } = useChat({
-    id: chatId,
+    id: sessionId,
     throttle: 100,
     generateId: uuidv4,
     transport: new DefaultChatTransport({
       api: '/api/chat',
-      prepareSendMessagesRequest,
+      async prepareSendMessagesRequest({ messages, trigger, messageId, requestMetadata }) {
+        // Tool continuations may arrive after the composer selections or even
+        // privacy have changed. They still belong to the original turn.
+        const turn = requestMetadata as Turn | undefined;
+        if (!turn) throw new Error('Missing turn settings');
+        onTurnStarted();
+        const { UIModelId, mode, previousMessageId, isTemporary } = turn;
+        const message = messages[messages.length - 1];
+        const id = chatId ?? await ensureConversation({ message, UIModelId, mode }, isTemporary);
+        const continuation = message.role === 'assistant';
+        return {
+          body: {
+            id, messages, trigger, messageId, UIModelId, mode,
+            ...(!continuation && trigger === 'submit-message' && { previousMessageId }),
+            ...(isTemporary && (continuation ? { disableMemory: true } : { requireTemporary: true })),
+          },
+        };
+      },
+      fetch: async (url, init) => {
+        const response = await fetch(url, init);
+        // /api/chat persists the user turn before it opens the stream. Don't
+        // promote an optimistic message or wait for the entire reply to finish.
+        if (response.ok && response.headers.get('content-type')?.startsWith('text/event-stream')) {
+          temporary?.onTurnAccepted();
+          temporary?.onAwaitingAcceptanceChange(false);
+        }
+        return response;
+      },
     }),
     sendAutomaticallyWhen: lastAssistantMessageIsCompleteWithToolCalls,
     async onToolCall({ toolCall }) {
+      const options = { metadata: turnRef.current };
       const result = await executeClientTool(toolCall);
 
       if (!result) {
@@ -261,6 +199,7 @@ export function ChatPageShell({
 
       if (result.error) {
         addToolOutput({
+          options,
           tool: toolCall.toolName,
           toolCallId: toolCall.toolCallId,
           state: result.error.state,
@@ -270,6 +209,7 @@ export function ChatPageShell({
       }
 
       addToolOutput({
+        options,
         tool: toolCall.toolName,
         toolCallId: toolCall.toolCallId,
         output: result.output,
@@ -278,7 +218,11 @@ export function ChatPageShell({
     onError(error) {
       lastErrorRef.current = error;
     },
-    onFinish({ message: assistantMessage, messages: finalMessages, isError, isAbort }) {
+    onFinish({ message: assistantMessage, messages: finalMessages, isError, isAbort, isDisconnect, finishReason }) {
+      onTurnFinished(!isError && !isAbort && !isDisconnect && finishReason !== 'interrupted' && finishReason !== 'error');
+      // Rejections and aborts do not open a stream. Release the gate together
+      // with failure recovery, after the SDK has classified the response.
+      temporary?.onAwaitingAcceptanceChange(false);
       // User-initiated stop: the SDK keeps the partial and resets to 'ready'.
       if (isAbort) return;
       if (!isError) {
@@ -288,6 +232,9 @@ export function ChatPageShell({
       handleGenerationFailure({ assistantMessage, messages: finalMessages });
     },
   });
+  const isGenerating = status === 'streaming';
+  const isLoading = status === 'submitted' || !!pendingFirstTurn || sendingPaused;
+  const canSendMessages = !!hasAllowance && !isLoading && !isGenerating;
 
   // Recover from a failed generation. Runs from onFinish (one shot per request,
   // authoritative messages) so there's no re-entrancy risk.
@@ -307,9 +254,12 @@ export function ChatPageShell({
         trigger,
       });
 
-      if (recovery.kind === 'failed-user-message') {
+      if (kind === 'already-saved' && temporary) {
+        // Retrying a private turn in a saved conversation would change its privacy.
+        temporary.onAlreadySaved();
+      } else if (recovery.kind === 'failed-user-message' && turnRef.current) {
         // Keep the ghost in place — tag it as failed so the UI shows Retry.
-        setFailedUserIds((prev) => new Set(prev).add(recovery.failedUserId));
+        setFailedTurn({ id: recovery.failedUserId, turn: { ...turnRef.current } });
         toast.error(chatErrorMessage(kind), { icon: kind === 'network' ? <WifiOff className="h-4 w-4" /> : undefined });
       } else if (recovery.kind === 'cutoff') {
         setFailedAssistantId(recovery.failedAssistantId);
@@ -322,7 +272,7 @@ export function ChatPageShell({
       inFlightTriggerRef.current = null;
       clearError();
     },
-    [chatId, clearError],
+    [clearError, temporary],
   );
 
   // Remove all failed ghosts from the cache and clear the tracking set.
@@ -332,54 +282,29 @@ export function ChatPageShell({
     if (failedUserIds.size === 0) return;
     const idsToRemove = new Set(failedUserIds);
     queryClient.setQueryData<{ messages: UIMessage[] } | undefined>(
-      ['messages', chatId],
+      messagesQueryKey,
       (old) => {
         if (!old?.messages) return old;
         const filtered = old.messages.filter((m) => !idsToRemove.has(m.id));
         return filtered.length === old.messages.length ? old : { ...old, messages: filtered };
       },
     );
-    setFailedUserIds(new Set());
-  }, [chatId, failedUserIds, queryClient]);
+    setFailedTurn(null);
+  }, [messagesQueryKey, failedUserIds, queryClient]);
 
-  // Retry a failed user message: remove the ghost, re-send its content.
+  // Reuse the message ID and the original request settings. The user may have
+  // already picked a different model and attached files for their next turn.
   const handleRetryUserMessage = useCallback((messageId: string) => {
-    if (!canSendMessages) return;
+    if (!canSendMessages || failedTurn?.id !== messageId || failedTurn.turn.isTemporary !== !!temporary) return;
     const failedMsg = messages.find((m) => m.id === messageId);
     if (!failedMsg || failedMsg.role !== 'user') return;
 
-    // Clear the failed tag
-    setFailedUserIds((prev) => {
-      const next = new Set(prev);
-      next.delete(messageId);
-      return next;
-    });
-
-    // Remove the ghost from SDK state + cache
-    setMessages((prev) => prev.filter((m) => m.id !== messageId));
-    queryClient.setQueryData<{ messages: UIMessage[] } | undefined>(
-      ['messages', chatId],
-      (old) => {
-        if (!old?.messages) return old;
-        const filtered = old.messages.filter((m) => m.id !== messageId);
-        return filtered.length === old.messages.length ? old : { ...old, messages: filtered };
-      },
-    );
-
-    // Re-send the failed message's content
+    turnRef.current = failedTurn.turn;
+    temporary?.onAwaitingAcceptanceChange(true);
+    setFailedTurn(null);
     inFlightTriggerRef.current = 'submit-message';
-    const remainingMessages = messages.filter((m) => m.id !== messageId);
-    sendMessage(
-      { parts: failedMsg.parts },
-      {
-        body: {
-          UIModelId: currentUIModelId,
-          mode: currentModeId,
-          previousMessageId: getLastRealMessageId(remainingMessages),
-        },
-      },
-    );
-  }, [chatId, canSendMessages, currentUIModelId, currentModeId, messages, queryClient, sendMessage, setMessages]);
+    void sendMessage({ messageId, parts: failedMsg.parts }, { metadata: failedTurn.turn });
+  }, [canSendMessages, failedTurn, messages, sendMessage, temporary]);
 
   // Refresh allowance when a generation ends, whether successfully or with error.
   const prevStatusRef = useRef(status);
@@ -395,35 +320,27 @@ export function ChatPageShell({
     }
   }, [status, queryClient]);
 
-  useOptimisticMessages(messages, chatId, queryClient);
+  const tree = useOptimisticMessages(messages, messagesData, messagesQueryKey, queryClient);
+  // A failed private follow-up is not part of the saved thread. Exclude it
+  // immediately on promotion, before either the header or composer can use it.
+  const visibleTree = useMemo(() => {
+    if (!tree || temporary || !failedTurn?.turn.isTemporary) return tree;
+    return { messages: tree.messages.filter(message => message.id !== failedTurn.id) };
+  }, [tree, temporary, failedTurn]);
 
   const {
-    displayedMessages: branchDisplayedMessages,
+    displayedMessages,
     branchState,
     siblingInfo,
     handleBranchPrevious,
     handleBranchNext,
     toUIMessage,
-  } = useBranchSync(messagesData, chatId);
-
-  const streamingLastMessageId = useMemo(() => {
-    return messages.length > 0 ? messages[messages.length - 1].id : null;
-  }, [messages]);
+  } = useBranchSync(visibleTree, sessionId);
 
   const activePathLastMessageId = useMemo(() => {
     const path = branchState.activePath;
     return path.length > 0 ? path[path.length - 1].id : null;
   }, [branchState.activePath]);
-
-  const isViewingStreamingBranch =
-    status !== 'ready'
-    && streamingLastMessageId
-    && activePathLastMessageId
-    && streamingLastMessageId === activePathLastMessageId;
-
-  const displayedMessages = useMemo(() => {
-    return isViewingStreamingBranch ? messages : branchDisplayedMessages;
-  }, [branchDisplayedMessages, isViewingStreamingBranch, messages]);
 
   // Report the visible thread's leaf up to the page so the header's Share action
   // can pass it as `currentLeafMessageId` for "visible thread" mode.
@@ -431,86 +348,75 @@ export function ChatPageShell({
     onVisibleLeafChange?.(activePathLastMessageId);
   }, [activePathLastMessageId, onVisibleLeafChange]);
 
-  useEffect(() => {
-    if (status === 'ready' && branchState.activePath.length > 0 && !isViewingStreamingBranch) {
-      const newIds = branchState.activePath.map((message) => message.id);
-      const prevIds = prevActivePathRef.current;
-      const isSame = newIds.length === prevIds.length && newIds.every((id, index) => id === prevIds[index]);
-
-      if (!isSame) {
-        setMessages(branchState.activePath.map(toUIMessage));
-        prevActivePathRef.current = newIds;
-      }
-    }
-  }, [branchState.activePath, isViewingStreamingBranch, setMessages, status, toUIMessage]);
+  const submitTurn = useCallback((message: UIMessage, turn: Turn) => {
+    preserveTree();
+    turnRef.current = turn;
+    inFlightTriggerRef.current = 'submit-message';
+    temporary?.onAwaitingAcceptanceChange(true);
+    setFailedAssistantId(null);
+    setAnchorId(message.id);
+    void sendMessage(message, { metadata: turn });
+  }, [preserveTree, sendMessage, temporary]);
 
   useEffect(() => {
-    if (!pendingMessage || isLoadingHistory || !messagesData) {
+    if (!pendingFirstTurn || isLoadingHistory || !messagesData) {
       return;
     }
 
-    inFlightTriggerRef.current = 'submit-message';
-    sendMessage(
-      { parts: buildMessageParts(pendingMessage.message, pendingMessage.attachments) },
-      {
-        body: {
-          UIModelId: pendingMessage.UIModelId,
-          mode: pendingMessage.mode ?? null,
-          previousMessageId: getLastRealMessageId(displayedMessages),
-          ...pendingMessage.body,
-        },
+    // Exceptional recovery only: the regular create finished after navigation.
+    // Don't replay if another tab already populated this conversation.
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled) return;
+      if (messagesData.messages.length === 0) {
+        const { message, UIModelId, mode } = pendingFirstTurn;
+        submitTurn(message, { UIModelId, mode, previousMessageId: null, isTemporary: false });
       }
-    );
-    onPendingMessageConsumed?.();
+      onPendingFirstTurnConsumed();
+    });
+    return () => { cancelled = true; };
   }, [
-    displayedMessages,
     isLoadingHistory,
     messagesData,
-    onPendingMessageConsumed,
-    pendingMessage,
-    sendMessage,
+    onPendingFirstTurnConsumed,
+    pendingFirstTurn,
+    submitTurn,
   ]);
 
-  const handleSendMessage = useCallback((text: string, attachments?: ChatPageShellAttachment[]) => {
+  const captureTurn = useCallback((previousMessageId: string | null): Turn => ({
+    UIModelId: currentUIModelId,
+    mode: currentModeId,
+    previousMessageId,
+    // A privacy toggle updates the browser synchronously, ahead of Next.
+    isTemporary: chatId ? !!temporary : window.location.pathname === TEMPORARY_PATH,
+  }), [chatId, currentUIModelId, currentModeId, temporary]);
+
+  const handleSendMessage = useCallback((text: string, attachments?: ChatAttachment[]) => {
     if (!canSendMessages) {
       return;
     }
-
-    inFlightTriggerRef.current = 'submit-message';
-    setFailedAssistantId(null);
 
     // Bypass failed ghosts for previousMessageId — they were never persisted.
     const validDisplayedMessages = failedUserIds.size > 0
       ? displayedMessages.filter((m) => !failedUserIds.has(m.id))
       : displayedMessages;
 
-    // Clean up failed ghosts BEFORE sendMessage so they're not included in the
-    // request body sent to the server. setMessages updates this.state.messages
-    // synchronously, so sendMessage captures the cleaned list.
-    if (failedUserIds.size > 0) {
-      const idsToRemove = new Set(failedUserIds);
-      setMessages((prev) => prev.filter((m) => !idsToRemove.has(m.id)));
-      clearFailedGhosts();
-    }
+    // Seed the SDK at send time. An idle SDK copy of an earlier snapshot
+    // would be merged back over refreshed history, even for same-ID updates.
+    setMessages(validDisplayedMessages);
+    clearFailedGhosts();
 
-    void onSubmitMessage({
-      text,
-      attachments,
-      currentUIModelId,
-      currentModeId,
-      displayedMessages: validDisplayedMessages,
-      sendMessage,
-      getLastRealMessageId,
-    });
-  }, [canSendMessages, clearFailedGhosts, currentModeId, currentUIModelId, displayedMessages, failedUserIds, onSubmitMessage, sendMessage, setMessages]);
+    submitTurn(
+      { id: uuidv4(), role: 'user', parts: buildMessageParts(text, attachments) },
+      captureTurn(getLastRealMessageId(validDisplayedMessages)),
+    );
+  }, [canSendMessages, captureTurn, clearFailedGhosts, displayedMessages, failedUserIds, submitTurn, setMessages]);
 
   const handleEditMessage = useCallback((parts: EditMessagePart[], previousMessageId: string | null) => {
-    if (!canMutateMessages) {
+    if (!canSendMessages) {
       return;
     }
 
-    inFlightTriggerRef.current = 'submit-message';
-    setFailedAssistantId(null);
     clearFailedGhosts();
     branchState.clearOverride(previousMessageId);
 
@@ -521,41 +427,60 @@ export function ChatPageShell({
       setMessages([]);
     }
 
-    onSubmitEditedMessage({
-      parts,
-      previousMessageId,
-      currentUIModelId,
-      currentModeId,
-      sendMessage,
-    });
-  }, [branchState, canMutateMessages, clearFailedGhosts, currentModeId, currentUIModelId, onSubmitEditedMessage, sendMessage, setMessages, toUIMessage]);
+    submitTurn({ id: uuidv4(), role: 'user', parts }, captureTurn(previousMessageId));
+  }, [branchState, canSendMessages, captureTurn, clearFailedGhosts, submitTurn, setMessages, toUIMessage]);
 
   const handleRegenerateMessage = useCallback((messageId: string, parentId: string | null) => {
-    if (!canMutateMessages) {
+    if (!canSendMessages) {
       return;
     }
 
     inFlightTriggerRef.current = 'regenerate-message';
+    turnRef.current = captureTurn(parentId);
+    temporary?.onAwaitingAcceptanceChange(true);
     setFailedAssistantId(null);
+    preserveTree();
+    setMessages(displayedMessages);
     clearFailedGhosts();
     branchState.clearOverride(parentId);
-    onSubmitRegeneratedMessage({
-      messageId,
-      parentId,
-      currentUIModelId,
-      currentModeId,
-      regenerate,
-    });
-  }, [branchState, canMutateMessages, clearFailedGhosts, currentModeId, currentUIModelId, onSubmitRegeneratedMessage, regenerate]);
+    void regenerate({ messageId, metadata: turnRef.current });
+  }, [branchState, canSendMessages, captureTurn, clearFailedGhosts, displayedMessages, preserveTree, regenerate, setMessages, temporary]);
 
   const scrollToBottom = useCallback(() => {
     if (messagesContainerRef.current) {
       messagesContainerRef.current.scrollTo({
         top: messagesContainerRef.current.scrollHeight,
-        behavior: 'smooth',
+        behavior: reduceMotion ? 'instant' : 'smooth',
       });
     }
-  }, []);
+  }, [reduceMotion]);
+
+  const turns = useMemo(() => {
+    const groups: UIMessage[][] = [];
+    for (const message of displayedMessages) {
+      if (!groups.length || message.role === 'user') groups.push([]);
+      groups[groups.length - 1].push(message);
+    }
+    return groups;
+  }, [displayedMessages]);
+  const latestTurn = turns.at(-1);
+  const latestTurnId = latestTurn?.[0].id;
+  const anchored = latestTurnId === anchorId;
+  const showWelcome = !chatId && !turns.length && !pendingFirstTurn;
+  const waitingForReply = status === 'submitted' && displayedMessages.at(-1)?.role === 'user';
+
+  // Give the newest question a viewport's worth of space and position it once.
+  // Subsequent tokens consume that space without chasing the reader's scroll.
+  useLayoutEffect(() => {
+    const container = messagesContainerRef.current;
+    const latest = latestTurnRef.current;
+    if (!container || !latest || isLoadingHistory) return;
+    if (anchored) {
+      latest.scrollIntoView({ block: 'start', behavior: reduceMotion ? 'instant' : 'smooth' });
+    } else if (!anchorId) {
+      container.scrollTop = container.scrollHeight;
+    }
+  }, [anchorId, anchored, isLoadingHistory, reduceMotion]);
 
   useEffect(() => {
     const container = messagesContainerRef.current;
@@ -566,88 +491,78 @@ export function ChatPageShell({
     const handleScroll = () => {
       const { scrollTop, scrollHeight, clientHeight } = container;
       const distanceFromBottom = scrollHeight - scrollTop - clientHeight;
-      const nearBottom = distanceFromBottom < 100;
-
-      setShowScrollButton(!nearBottom);
-      isUserAtBottomRef.current = nearBottom;
+      setShowScrollButton(distanceFromBottom > 100);
     };
 
+    const observer = new ResizeObserver(handleScroll);
+    observer.observe(container);
+    if (latestTurnRef.current) observer.observe(latestTurnRef.current);
     container.addEventListener('scroll', handleScroll);
-    return () => container.removeEventListener('scroll', handleScroll);
-  }, []);
+    return () => {
+      observer.disconnect();
+      container.removeEventListener('scroll', handleScroll);
+    };
+  }, [latestTurnId]);
 
-  useEffect(() => {
-    if (displayedMessages.length > 0 && !isLoadingHistory && isUserAtBottomRef.current) {
-      setTimeout(() => {
-        if (messagesContainerRef.current && isUserAtBottomRef.current) {
-          messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-        }
-      }, 50);
-    }
-  }, [displayedMessages, isLoadingHistory]);
-
-  const isLoading = status === 'submitted' || extraLoading;
-  const isGenerating = status === 'streaming';
+  const renderMessage = (message: UIMessage) => {
+    const info = siblingInfo.get(message.id);
+    const branch = info && info.total > 1 ? info : undefined;
+    const parentId = info?.parentId ?? null;
+    return (
+      <MessageRenderer
+        key={message.id}
+        message={message}
+        feedback={feedback.byMessage[message.id]}
+        onFeedback={feedback.submit}
+        temporaryActions={temporary?.actions}
+        conversationId={chatId ?? ''}
+        isStreaming={isGenerating && message === displayedMessages.at(-1)}
+        isLoading={isLoading}
+        isGenerating={isGenerating}
+        onEdit={message.role === 'user' ? parts => handleEditMessage(parts, parentId) : undefined}
+        onRegenerate={message.role === 'assistant' ? () => handleRegenerateMessage(message.id, parentId) : undefined}
+        branchCurrentIndex={branch?.index}
+        branchTotalSiblings={branch?.total}
+        onBranchPrevious={branch ? () => { preserveTree(); handleBranchPrevious(branch.parentId); } : undefined}
+        onBranchNext={branch ? () => { preserveTree(); handleBranchNext(branch.parentId); } : undefined}
+        selectedUIModelId={currentUIModelId}
+        onUIModelChange={handleUIModelChange}
+        hasAllowance={hasAllowance}
+        isLoadingAllowance={isLoadingAllowance}
+        failedAssistantId={failedAssistantId}
+        failedUserIds={failedUserIds}
+        onRetryUserMessage={handleRetryUserMessage}
+        canSendMessages={canSendMessages}
+      />
+    );
+  };
 
   return (
-    <div className="flex h-full w-full flex-col bg-background">
-      <div className="relative flex-1">
+    <div className="relative flex h-full w-full flex-col justify-center-safe overflow-y-auto bg-background">
+      <div className={showWelcome ? 'hidden' : 'relative min-h-0 flex-1'}>
         <div
           ref={messagesContainerRef}
-          className="absolute inset-0 overflow-y-auto p-4"
+          className="absolute inset-0 overflow-y-auto overscroll-contain scroll-pt-4 p-4"
         >
-          <div className="mx-auto min-h-full max-w-3xl space-y-6">
-            {isLoadingHistory ? historyContent : (
-              <>
-                {displayedMessages.length === 0 ? emptyState : displayedMessages.map((message, index, array) => {
-                  const isLastMessage = index === array.length - 1;
-                  const info = siblingInfo.get(message.id);
-                  const branchCurrentIndex = info && info.total > 1 ? info.index : undefined;
-                  const branchTotalSiblings = info && info.total > 1 ? info.total : undefined;
-                  const branchParentId = info && info.total > 1 ? info.parentId : undefined;
-                  const editParentId =
-                    message.role === 'user'
-                      ? siblingInfo.get(message.id)?.parentId ??
-                        (message.metadata as { previous_message_id?: string | null } | undefined)?.previous_message_id ??
-                        null
-                      : null;
-
-                  return (
-                    <MessageRenderer
-                      key={message.id}
-                      message={message}
-                      conversationId={chatId}
-                      isStreaming={isGenerating && isLastMessage}
-                      isLoading={isLoading}
-                      isGenerating={isGenerating}
-                      onEdit={
-                        message.role === 'user'
-                          ? (parts) => handleEditMessage(parts, editParentId)
-                          : undefined
-                      }
-                      onRegenerate={
-                        message.role === 'assistant'
-                          ? () => handleRegenerateMessage(message.id, branchParentId ?? null)
-                          : undefined
-                      }
-                      branchCurrentIndex={branchCurrentIndex}
-                      branchTotalSiblings={branchTotalSiblings}
-                      onBranchPrevious={branchParentId !== undefined ? () => handleBranchPrevious(branchParentId) : undefined}
-                      onBranchNext={branchParentId !== undefined ? () => handleBranchNext(branchParentId) : undefined}
-                      selectedUIModelId={currentUIModelId}
-                      onUIModelChange={handleUIModelChange}
-                      hasAllowance={hasAllowance}
-                      isLoadingAllowance={isLoadingAllowance}
-                      failedAssistantId={failedAssistantId}
-                      failedUserIds={failedUserIds}
-                      onRetryUserMessage={handleRetryUserMessage}
-                      canSendMessages={canSendMessages}
-                    />
-                  );
-                })}
-              </>
-            )}
-            <div ref={messagesEndRef} />
+          <div className="mx-auto h-full max-w-3xl space-y-6">
+            {isLoadingHistory ? historyContent : turns.map(turn => (
+              <motion.div
+                key={turn[0].id}
+                ref={turn === latestTurn ? latestTurnRef : undefined}
+                className={anchored && turn === latestTurn ? 'min-h-full space-y-6' : 'space-y-6'}
+                initial={!reduceMotion && turn[0].id === anchorId ? { opacity: 0.5, y: 6 } : false}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.18 }}
+              >
+                {turn.map(renderMessage)}
+                {turn === latestTurn && waitingForReply && (
+                  <div role="status" className="flex h-6 items-center">
+                    <span className="size-2.5 rounded-full bg-foreground motion-safe:animate-pulse" />
+                    <span className="sr-only">Waiting for response</span>
+                  </div>
+                )}
+              </motion.div>
+            ))}
           </div>
         </div>
 
@@ -668,41 +583,49 @@ export function ChatPageShell({
         </AnimatePresence>
       </div>
 
-      <div className="sticky bottom-0 left-0 right-0 border-t border-border bg-background p-2">
-        <div className="mx-auto flex w-full max-w-3xl flex-col">
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0, y: -20 }}
-            transition={{ duration: 0.2 }}
-            className="flex flex-1 flex-col"
+      <AnimatePresence initial={false} mode="popLayout">
+        {showWelcome && (
+          <motion.h1
+            key="welcome"
+            className="mb-8 h-10 w-full shrink-0 text-center text-2xl font-bold text-foreground md:h-12 md:text-3xl"
+            aria-live="polite"
+            exit={{ opacity: 0 }}
+            transition={{ duration: reduceMotion ? 0 : 0.15 }}
           >
-            <motion.div
-              layoutId="chat-input-container"
-              className="flex-1"
-            >
-              <ChatInput
-                onSubmit={handleSendMessage}
-                isLoading={isLoading}
-                isAiGenerating={isGenerating}
-                onStopGenerating={stop}
-                placeholder="Type your message..."
-                selectedUIModelId={currentUIModelId}
-                onUIModelChange={handleUIModelChange}
-                selectedModeId={currentModeId}
-                onModeChange={handleModeChange}
-                planId={planId}
-                hasAllowance={hasAllowance}
-                remainingPercentage={remainingPercentage}
-                allowanceResetTime={allowanceResetTime}
-                isLoadingAllowance={isLoadingAllowance}
-                conversationId={chatId}
-              />
-            </motion.div>
-            <p className="mt-1 text-center text-[12px] text-gray-500">
+            {temporary ? 'Temporary chat' : 'Need anything? Just ask me.'}
+          </motion.h1>
+        )}
+      </AnimatePresence>
+      <div className="shrink-0 px-4">
+        <div className="mx-auto w-full max-w-3xl">
+          <motion.div
+            layout={reduceMotion ? false : 'position'}
+            layoutDependency={showWelcome}
+            transition={{ layout: { duration: 0.3, ease: [0.32, 0, 0.2, 1] } }}
+          >
+            <ChatInput
+              onSubmit={handleSendMessage}
+              isLoading={isLoading}
+              isAiGenerating={isGenerating}
+              onStopGenerating={stop}
+              placeholder="Type your message..."
+              selectedUIModelId={currentUIModelId}
+              onUIModelChange={handleUIModelChange}
+              selectedModeId={currentModeId}
+              onModeChange={handleModeChange}
+              planId={planId}
+              hasAllowance={hasAllowance}
+              remainingPercentage={remainingPercentage}
+              allowanceResetTime={allowanceResetTime}
+              isLoadingAllowance={isLoadingAllowance}
+              conversationId={chatId ?? undefined}
+            />
+          </motion.div>
+          {!showWelcome && (
+            <p className="mt-1 pb-2 text-center text-xs text-muted-foreground">
               AI can make mistakes, consider checking important information.
             </p>
-          </motion.div>
+          )}
         </div>
       </div>
     </div>

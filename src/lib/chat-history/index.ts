@@ -47,5 +47,6 @@ export {
 
 export {
   ensureConversationNotTemporary,
+  saveTemporaryConversation,
   endTemporaryConversation,
 } from './temporary';

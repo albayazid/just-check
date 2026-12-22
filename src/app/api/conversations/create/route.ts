@@ -2,8 +2,9 @@
 import { auth } from '@clerk/nextjs/server';
 import { getSupabaseAdminClient } from '@/lib/supabase-client.server';
 import { getRemainingAllowance } from '@/lib/allowance';
-import { v4 as uuidv4 } from 'uuid';
+import { v4 as uuidv4, validate } from 'uuid';
 import { conversationsRatelimit } from '@/lib/ratelimit';
+import { conversationTitle } from '@/lib/chat-history/title';
 
 export async function POST(req: NextRequest) {
   try {
@@ -24,31 +25,45 @@ export async function POST(req: NextRequest) {
     }
 
     const supabase = getSupabaseAdminClient();
-    const conversationId = uuidv4();
+    // A retry after a lost response must find the original row. Use the unique
+    // primary key for arbitration, never an upsert that could modify another chat.
+    const requestId = req.headers.get('Idempotency-Key');
+    if (requestId !== null && !validate(requestId)) {
+      return NextResponse.json({ error: 'Invalid creation key' }, { status: 400 });
+    }
+    const conversationId = requestId ?? uuidv4();
     const body = await req.json();
     const { title, isTemporary } = body;
-
-    // Limit title to 256 characters if provided
-    const conversationTitle = title && typeof title === 'string' && title.trim().length > 0
-      ? title.trim().slice(0, 256)
-      : null;
 
     const { data, error } = await supabase
       .from('conversations')
       .insert({
         id: conversationId,
         clerk_user_id: clerkUserId,
-        title: conversationTitle,
+        title: conversationTitle(title),
         is_temporary: isTemporary === true,
       })
-      .select()
+      .select('id, title')
       .single();
 
+    if (requestId && error?.code === '23505') {
+      const { data: existing, error: lookupError } = await supabase
+        .from('conversations')
+        .select('id, title')
+        .eq('id', conversationId)
+        .eq('clerk_user_id', clerkUserId)
+        .eq('is_temporary', isTemporary === true)
+        .is('deleted_at', null)
+        .maybeSingle();
+      if (lookupError) throw lookupError;
+      if (!existing) return NextResponse.json({ error: 'Creation key unavailable' }, { status: 409 });
+      return NextResponse.json(existing);
+    }
     if (error) {
       throw new Error(`Failed to create conversation: ${error.message}`);
     }
 
-    return NextResponse.json({ id: data.id });
+    return NextResponse.json(data);
   } catch (error) {
     console.error('Error creating conversation:', error);
     return NextResponse.json(

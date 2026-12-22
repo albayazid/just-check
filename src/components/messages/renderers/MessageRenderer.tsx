@@ -5,8 +5,9 @@ import { UIMessage } from 'ai';
 import { UserMessage } from './UserMessage';
 import type { EditMessagePart } from './UserMessage';
 import { AIMessage } from './AIMessage';
+import type { FeedbackActionProps } from './MessageFeedbackActions';
 
-interface MessageRendererProps {
+interface MessageRendererProps extends FeedbackActionProps {
   message: UIMessage;
   conversationId: string;
   isStreaming?: boolean;
@@ -36,6 +37,9 @@ interface MessageRendererProps {
 
 export const MessageRenderer = memo(function MessageRenderer({
   message,
+  feedback,
+  onFeedback,
+  temporaryActions,
   conversationId,
   isStreaming = false,
   isLoading = false,
@@ -85,6 +89,9 @@ export const MessageRenderer = memo(function MessageRenderer({
       return (
         <AIMessage
           message={message}
+          feedback={feedback}
+          onFeedback={onFeedback}
+          temporaryActions={temporaryActions}
           isStreaming={isStreaming}
           onRegenerate={onRegenerate}
           branchCurrentIndex={branchCurrentIndex}

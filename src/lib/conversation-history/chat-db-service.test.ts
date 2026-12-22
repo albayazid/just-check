@@ -78,6 +78,30 @@ describe("saveMessage", () => {
 describe("saveUserMessage", () => {
   beforeEach(() => vi.clearAllMocks());
 
+  it("recovers a committed turn on retry but rejects changed content or parent", async () => {
+    const saved = buildStoredMessage({
+      id: "msg-1", conversation_id: "conv-1", previous_message_id: null, sender_type: "user",
+      content: [{ type: "text", text: "Question" }],
+    });
+    const db = createMockSupabaseClient({ tables: { messages: [
+      { error: pgError("23505", "duplicate") }, { data: saved },
+      { error: pgError("23505", "duplicate") }, { data: saved },
+      { error: pgError("23505", "duplicate") }, { data: saved },
+    ] } });
+    vi.mocked(getSupabaseAdminClient).mockReturnValue(db as never);
+    const turn = {
+      conversationId: "conv-1",
+      userMessage: { id: saved.id, role: "user" as const, parts: saved.content },
+    };
+    expect(await saveUserMessage(turn)).toEqual(saved);
+    expect(db.from("messages").eq).toHaveBeenCalledWith("conversation_id", "conv-1");
+    await expect(saveUserMessage({ ...turn, previousMessageId: "different" })).rejects.toThrow("duplicate");
+    await expect(saveUserMessage({
+      ...turn, userMessage: { ...turn.userMessage, parts: [{ type: "text", text: "Changed" }] },
+    })).rejects.toThrow("duplicate");
+    expect(db.from("messages").update).not.toHaveBeenCalled();
+  });
+
   it("saves a user message via saveMessage with sender_type 'user'", async () => {
     const saved = buildStoredMessage({ sender_type: "user" });
     installSupabase({ messages: { data: saved, error: null } });

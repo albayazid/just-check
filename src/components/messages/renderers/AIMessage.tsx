@@ -1,26 +1,24 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
-import { memo } from 'react';
+import { memo, useState } from 'react';
 import { UIMessage } from 'ai';
 import type { ClientMessageMetadata } from '@/lib/conversation-history/types';
 import { Response } from '@/components/response';
 import { UIModels } from '@/lib/models';
-import { Brain, ThumbsUp, ThumbsDown, Copy, Check, MoreVertical, X, Info, RefreshCw } from 'lucide-react';
+import { Brain, Copy, Check, MoreVertical, X, Info, RefreshCw } from 'lucide-react';
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from '@/components/ui/accordion';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Button } from '@/components/ui/button';
-import { Textarea } from '@/components/ui/textarea';
 import { renderToolPart } from '@/lib/tools/renderers';
-import { useMessageFeedback, useMessageFeedbackMutation } from '@/hooks/use-message-feedback';
 import { useIsTouchDevice } from '@/hooks/use-touch-device';
 import { cn } from '@/lib/utils';
 import { copyToClipboard } from '@/lib/utils/clipboard';
 import { BranchIndicator } from './BranchIndicator';
 import { AIMessageSkeleton } from './ChatHistorySkeleton';
+import { MessageFeedbackActions, type FeedbackActionProps } from './MessageFeedbackActions';
 
-interface AIMessageProps {
+interface AIMessageProps extends FeedbackActionProps {
   message: UIMessage;
   isStreaming?: boolean;
   onRegenerate?: () => void;
@@ -36,25 +34,11 @@ interface AIMessageProps {
   status?: 'normal' | 'failed';
 }
 
-type FeedbackType = 'like' | 'dislike';
-
-const PRESETS: Record<FeedbackType, { id: string; label: string }[]> = {
-  like: [
-    { id: 'accurate', label: 'Accurate' },
-    { id: 'helpful', label: 'Helpful' },
-    { id: 'well-explained', label: 'Well explained' },
-    { id: 'creative', label: 'Creative' },
-  ],
-  dislike: [
-    { id: 'incorrect', label: 'Incorrect' },
-    { id: 'unhelpful', label: 'Unhelpful' },
-    { id: 'confusing', label: 'Confusing' },
-    { id: 'inappropriate', label: 'Inappropriate' },
-  ],
-};
-
 export const AIMessage = memo(function AIMessage({
   message,
+  feedback,
+  onFeedback,
+  temporaryActions,
   isStreaming = false,
   onRegenerate,
   branchCurrentIndex,
@@ -68,26 +52,7 @@ export const AIMessage = memo(function AIMessage({
 }: AIMessageProps) {
   const [copied, setCopied] = useState(false);
   const [copyFailed, setCopyFailed] = useState(false);
-  const [popoverType, setPopoverType] = useState<'like' | 'dislike' | null>(null);
-  const [selectedPresets, setSelectedPresets] = useState<string[]>([]);
-  const [comment, setComment] = useState('');
   const isTouchDevice = useIsTouchDevice();
-
-  // readOnly → null suppresses the (authenticated) feedback fetch on the public share view.
-  const { data: feedbackData } = useMessageFeedback(readOnly ? null : message.id);
-
-  // Mutation for creating/updating/deleting feedback
-  const submitFeedback = useMessageFeedbackMutation(message.id);
-
-  const currentFeedback = feedbackData?.feedback || null;
-
-  // Sync state with existing feedback when popover opens or feedbackType changes
-  useEffect(() => {
-    if (popoverType && currentFeedback?.type === popoverType) {
-      setSelectedPresets(currentFeedback.presets || []);
-      setComment(currentFeedback.comment || '');
-    }
-  }, [popoverType, currentFeedback]);
 
   const handleCopy = async () => {
     const textContent = message.parts
@@ -108,47 +73,6 @@ export const AIMessage = memo(function AIMessage({
     }
   };
 
-  const handleLikeClick = (e: React.MouseEvent) => {
-    if (currentFeedback?.type === 'like') {
-      e.stopPropagation();
-      submitFeedback.mutate(null);
-      setPopoverType(null);
-    } else {
-      submitFeedback.mutate({ type: 'like' });
-      setPopoverType('like');
-    }
-  };
-
-  const handleDislikeClick = (e: React.MouseEvent) => {
-    if (currentFeedback?.type === 'dislike') {
-      e.stopPropagation();
-      submitFeedback.mutate(null);
-      setPopoverType(null);
-    } else {
-      submitFeedback.mutate({ type: 'dislike' });
-      setPopoverType('dislike');
-    }
-  };
-
-  const togglePreset = (presetId: string) => {
-    setSelectedPresets((prev) =>
-      prev.includes(presetId) ? prev.filter((id) => id !== presetId) : [...prev, presetId]
-    );
-  };
-
-  const handlePopoverSubmit = () => {
-    if (!popoverType) return;
-    submitFeedback.mutate({
-      type: popoverType,
-      presets: selectedPresets,
-      comment,
-    });
-    setPopoverType(null);
-  };
-
-  const isLikeActive = currentFeedback?.type === 'like';
-  const isDislikeActive = currentFeedback?.type === 'dislike';
-  const presets = popoverType ? PRESETS[popoverType] : [];
   const [showMetadataPopover, setShowMetadataPopover] = useState(false);
 
   const isEmpty = message.parts.length === 0;
@@ -299,163 +223,14 @@ export const AIMessage = memo(function AIMessage({
         )}
 
         {!readOnly && (
-        <Tooltip>
-          <Popover open={popoverType === 'like'} onOpenChange={(open) => {
-            if (open && currentFeedback?.type === 'like') return;
-            setPopoverType(open ? 'like' : null);
-          }}>
-            <TooltipTrigger asChild>
-              <PopoverTrigger asChild>
-                <button
-                  onClick={handleLikeClick}
-                  className={cn(
-                    'transition-opacity duration-200 p-2 rounded-md hover:bg-muted/80 text-foreground/70 hover:text-foreground',
-                    isTouchDevice ? 'opacity-100' : 'opacity-0 group-hover:opacity-100',
-                    isLikeActive && 'text-primary',
-                    popoverType === 'like' && 'opacity-100'
-                  )}
-                >
-                  <ThumbsUp className={cn('h-4 w-4', isLikeActive && 'fill-current')} />
-                </button>
-              </PopoverTrigger>
-            </TooltipTrigger>
-            <TooltipContent side="bottom">
-              <p>{isLikeActive ? 'Remove like' : 'Like'}</p>
-            </TooltipContent>
-            <PopoverContent className="w-80" align="start" side="top">
-              <div className="space-y-4">
-                <div className="flex items-start justify-between">
-                  <div>
-                    <h3 className="font-semibold text-sm">What did you like?</h3>
-                    <p className="text-xs text-muted-foreground mt-0.5">
-                      Select any that apply (optional)
-                    </p>
-                  </div>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    onClick={() => setPopoverType(null)}
-                    className="h-6 w-6"
-                  >
-                    <X className="h-4 w-4" />
-                  </Button>
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  {presets.map((preset) => (
-                    <button
-                      key={preset.id}
-                      type="button"
-                      onClick={() => togglePreset(preset.id)}
-                      className={cn(
-                        'px-3 py-1.5 text-xs rounded-full border transition-colors',
-                        'hover:bg-accent hover:text-accent-foreground',
-                        selectedPresets.includes(preset.id)
-                          ? 'bg-primary text-primary-foreground border-primary'
-                          : 'bg-background border-border'
-                      )}
-                    >
-                      {preset.label}
-                    </button>
-                  ))}
-                </div>
-                <div>
-                  <Textarea
-                    placeholder="Add a comment (optional)..."
-                    value={comment}
-                    onChange={(e) => setComment(e.target.value)}
-                    className="min-h-20 resize-none text-sm"
-                    rows={3}
-                  />
-                </div>
-                <div className="flex justify-end">
-                  <Button size="sm" onClick={handlePopoverSubmit}>
-                    Submit
-                  </Button>
-                </div>
-              </div>
-            </PopoverContent>
-          </Popover>
-        </Tooltip>
-        )}
-
-        {!readOnly && (
-        <Tooltip>
-          <Popover open={popoverType === 'dislike'} onOpenChange={(open) => {
-            if (open && currentFeedback?.type === 'dislike') return;
-            setPopoverType(open ? 'dislike' : null);
-          }}>
-            <TooltipTrigger asChild>
-              <PopoverTrigger asChild>
-                <button
-                  onClick={handleDislikeClick}
-                  className={cn(
-                    'transition-opacity duration-200 p-2 rounded-md hover:bg-muted/80 text-foreground/70 hover:text-foreground',
-                    isTouchDevice ? 'opacity-100' : 'opacity-0 group-hover:opacity-100',
-                    isDislikeActive && 'text-destructive',
-                    popoverType === 'dislike' && 'opacity-100'
-                  )}
-                >
-                  <ThumbsDown className={cn('h-4 w-4', isDislikeActive && 'fill-current')} />
-                </button>
-              </PopoverTrigger>
-            </TooltipTrigger>
-            <TooltipContent side="bottom">
-              <p>{isDislikeActive ? 'Remove dislike' : 'Dislike'}</p>
-            </TooltipContent>
-            <PopoverContent className="w-80" align="start" side="top">
-              <div className="space-y-4">
-                <div className="flex items-start justify-between">
-                  <div>
-                    <h3 className="font-semibold text-sm">What can we improve?</h3>
-                    <p className="text-xs text-muted-foreground mt-0.5">
-                      Select any that apply (optional)
-                    </p>
-                  </div>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    onClick={() => setPopoverType(null)}
-                    className="h-6 w-6"
-                  >
-                    <X className="h-4 w-4" />
-                  </Button>
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  {presets.map((preset) => (
-                    <button
-                      key={preset.id}
-                      type="button"
-                      onClick={() => togglePreset(preset.id)}
-                      className={cn(
-                        'px-3 py-1.5 text-xs rounded-full border transition-colors',
-                        'hover:bg-accent hover:text-accent-foreground',
-                        selectedPresets.includes(preset.id)
-                          ? 'bg-primary text-primary-foreground border-primary'
-                          : 'bg-background border-border'
-                      )}
-                    >
-                      {preset.label}
-                    </button>
-                  ))}
-                </div>
-                <div>
-                  <Textarea
-                    placeholder="Add a comment (optional)..."
-                    value={comment}
-                    onChange={(e) => setComment(e.target.value)}
-                    className="min-h-20 resize-none text-sm"
-                    rows={3}
-                  />
-                </div>
-                <div className="flex justify-end">
-                  <Button size="sm" onClick={handlePopoverSubmit}>
-                    Submit
-                  </Button>
-                </div>
-              </div>
-            </PopoverContent>
-          </Popover>
-        </Tooltip>
+          <MessageFeedbackActions
+            messageId={message.id}
+            feedback={feedback}
+            onFeedback={onFeedback}
+            temporaryActions={temporaryActions}
+            isStreaming={isStreaming}
+            isTouchDevice={isTouchDevice}
+          />
         )}
 
         <Tooltip>

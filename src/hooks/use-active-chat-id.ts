@@ -1,18 +1,19 @@
-import { useMemo } from 'react';
 import { usePathname } from 'next/navigation';
 
+export const TEMPORARY_PATH = '/chats/temporary';
+export const NEW_CHAT_EVENT = 'lumy:new-chat';
+
 /**
- * Returns the active chat UUID from the URL (`/chats/[uuid]`), or null when
- * not on a chat route. `/chats/temporary` is intentionally excluded — it is
- * not a UUID and has no persisted conversation.
+ * Returns the UUID from `/chats/[uuid]`, or null for other routes.
+ * The session keeps the temporary conversation ID out of the URL.
  *
  * Shared so the sidebar, header, and any other consumer stay in sync about
  * which conversation is active without each re-implementing the URL parse.
  */
+export function getActiveChatId(pathname: string): string | null {
+  return pathname.match(/^\/chats\/([a-f0-9-]{36})$/i)?.[1] ?? null;
+}
+
 export function useActiveChatId(): string | null {
-  const pathname = usePathname();
-  return useMemo(() => {
-    const match = pathname?.match(/^\/chats\/([a-f0-9-]{36})$/i);
-    return match ? match[1] : null;
-  }, [pathname]);
+  return getActiveChatId(usePathname());
 }

@@ -6,6 +6,7 @@
  */
 
 import { getSupabaseAdminClient } from '@/lib/supabase-client.server';
+import { isDeepStrictEqual } from 'node:util';
 import type { UIMessage } from 'ai';
 
 import type {
@@ -67,6 +68,23 @@ export async function saveMessage(input: CreateMessageInput): Promise<StoredMess
     .select()
     .single();
 
+  // The user turn can commit before the streaming response reaches the client.
+  // A retry may reuse that exact turn, never overwrite it or reparent it.
+  if (error?.code === '23505' && input.sender_type === 'user') {
+    const { data: existing, error: lookupError } = await supabase
+      .from('messages')
+      .select('*')
+      .eq('id', input.id)
+      .eq('conversation_id', input.conversation_id)
+      .eq('sender_type', 'user')
+      .is('deleted_at', null)
+      .maybeSingle();
+    if (lookupError) throw new Error(`Failed to verify message: ${lookupError.message}`);
+    if (existing && existing.previous_message_id === input.previous_message_id &&
+        isDeepStrictEqual(existing.content, input.content)) {
+      return existing as StoredMessage;
+    }
+  }
   if (error) {
     throw new Error(`Failed to save message: ${error.message}`);
   }

@@ -22,6 +22,7 @@ import {
   hasAttachedFiles,
   restoreAccumulators,
   estimateAbortedStep,
+  type CurrentRequestTokens,
   resolveCurrentRequestTokens,
   assembleServerMetadata,
 } from './utils';
@@ -47,6 +48,8 @@ import { getUserMemories } from '@/lib/memory';
 const chatBodySchema = z.object({
   messages: z.array(z.any()).min(1),
   id: z.string().uuid(),
+  requireTemporary: z.boolean().optional(),
+  disableMemory: z.boolean().optional(),
   UIModelId: z.string().min(1),
   /** Ephemeral chat mode for this turn (null/unknown = Default). Sent per-message like UIModelId. */
   mode: z.string().nullable().optional(),
@@ -105,6 +108,15 @@ export async function POST(req: Request) {
       return NextResponse.json(
         { error: 'Conversation not found or access denied', code: 'CONVERSATION_NOT_FOUND' },
         { status: 404 },
+      );
+    }
+
+    // A delayed save can commit after a client has rechecked its status.
+    // Never accept a temporary-only request under regular memory settings.
+    if (parsed.data.requireTemporary && !conversation.is_temporary) {
+      return NextResponse.json(
+        { error: 'This chat has already been saved. Reopen it from history.', code: 'CHAT_ALREADY_SAVED' },
+        { status: 409 },
       );
     }
 
@@ -240,7 +252,7 @@ export async function POST(req: Request) {
     // If this is NOT a new turn (e.g. client side tool result continuation),
     // restore accumulators from the prior assistant message's metadata.
     const continuationPrevMeta = (!isNewUserTurn && continuationMessage && continuationMessage.sender_type === 'assistant')
-      ? (continuationMessage.metadata as any as AssistantResponseMetadata | null)
+      ? (continuationMessage.metadata as AssistantResponseMetadata | null)
       : null;
     const {
       stepCount: accumulatedStepCount,
@@ -253,7 +265,7 @@ export async function POST(req: Request) {
 
     const currentStepData: StepData[] = [];
 
-    let streamOnFinishUsage: { totalTokens?: number; inputTokens?: number; outputTokens?: number; inputTokenDetails?: any; outputTokenDetails?: any } | undefined;
+    let streamOnFinishUsage: CurrentRequestTokens | undefined;
 
     // =========================================================================
     // PREPARE ATTACHMENTS FOR MODEL INPUT
@@ -269,7 +281,9 @@ export async function POST(req: Request) {
     });
 
     const isTemporaryConversation = !!conversation?.is_temporary;
-    const memoryEnabled = !isTemporaryConversation && userAISettings.memoryEnabled !== false;
+    // A tool continuation belongs to the original turn even if the user saved
+    // the temporary chat in the middle of that reply.
+    const memoryEnabled = !isTemporaryConversation && !parsed.data.disableMemory && userAISettings.memoryEnabled !== false;
 
     let formattedMemoryList: string | undefined;
     if (memoryEnabled) {
@@ -347,7 +361,7 @@ export async function POST(req: Request) {
     // since exact counts are unavailable on abort — the provider never reported them.
     // TODO: Replace gpt-tokenizer with provider-specific tokenizers for better accuracy. Also keep constant eye on AI SDK updates to know if they have done something good with it.
     let stepsStarted = 0;
-    let stepInputMessages: any[] = [];
+    let stepInputMessages: typeof modelMessages = [];
     let runningStepOutputText = '';
 
     const result = streamText({
@@ -419,9 +433,22 @@ export async function POST(req: Request) {
 
       },
 
-      onEnd: ({ finishReason, totalUsage, steps }) => {
-        // Capture for later use in onFinish of toUIMessageStreamResponse
-        streamOnFinishUsage = totalUsage;
+      onEnd: ({ totalUsage }) => {
+        // Providers can omit individual breakdowns. The usage ledger expects
+        // numeric counters whenever a detail block is present.
+        const { inputTokenDetails: input, outputTokenDetails: output } = totalUsage;
+        streamOnFinishUsage = {
+          ...totalUsage,
+          inputTokenDetails: input && {
+            noCacheTokens: input.noCacheTokens ?? 0,
+            cacheReadTokens: input.cacheReadTokens ?? 0,
+            cacheWriteTokens: input.cacheWriteTokens ?? 0,
+          },
+          outputTokenDetails: output && {
+            textTokens: output.textTokens ?? 0,
+            reasoningTokens: output.reasoningTokens ?? 0,
+          },
+        };
       }
     });
 

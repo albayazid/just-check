@@ -1,7 +1,8 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRouter, usePathname } from 'next/navigation';
-import type { InfiniteData } from '@tanstack/react-query';
+import type { InfiniteData, QueryClient } from '@tanstack/react-query';
 import type { ListConversationsResult, StoredConversation } from '@/lib/chat-history';
+import { removeCachedHistory } from '@/lib/conversation-history/conversation-cache';
 import type { ConversationData } from './use-conversation';
 
 // ============================================================================
@@ -104,43 +105,19 @@ export function useConversationsInFolder(folderId: string) {
 // CREATE
 // ============================================================================
 
-interface CreateConversationResponse {
-  id: string;
-}
-
-interface CreateConversationParams {
-  title?: string;
-  isTemporary?: boolean;
-}
-
-async function createConversation(params?: CreateConversationParams): Promise<CreateConversationResponse> {
+export async function createConversation(requestId: string, title: string | null, isTemporary: boolean) {
   const response = await fetch('/api/conversations/create', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      title: params?.title,
-      isTemporary: params?.isTemporary === true,
-    }),
+    headers: { 'Content-Type': 'application/json', 'Idempotency-Key': requestId },
+    body: JSON.stringify({ title, isTemporary }),
   });
-  if (!response.ok) throw new Error('Failed to create conversation');
-  return response.json();
-}
-
-export function useCreateConversation() {
-  const router = useRouter();
-  const queryClient = useQueryClient();
-
-  return useMutation({
-    mutationFn: (params?: CreateConversationParams) => createConversation(params),
-    onSuccess: (data, variables) => {
-      if (!variables?.isTemporary) {
-        // Invalidate conversations list to include new conversation
-        queryClient.invalidateQueries({ queryKey: ['conversations', 'regular'] });
-      }
-      // Navigate to new conversation
-      router.push(`/chats/${data.id}`);
-    },
-  });
+  if (!response.ok) throw new Error((await response.text()) || 'Failed to create conversation');
+  // An idempotent retry can return the original title even if the user
+  // submitted different text after losing the first creation response.
+  const { id, title: storedTitle = title }: { id: unknown; title?: unknown } = await response.json();
+  if (typeof id !== 'string' || !id) throw new Error('Missing conversation ID');
+  if (storedTitle !== null && typeof storedTitle !== 'string') throw new Error('Invalid conversation title');
+  return { id, title: storedTitle };
 }
 
 // ============================================================================
@@ -152,6 +129,11 @@ async function deleteConversation(conversationId: string): Promise<void> {
     method: 'DELETE',
   });
   if (!response.ok) throw new Error('Failed to delete conversation');
+}
+
+function removeCachedConversation(client: QueryClient, conversationId: string) {
+  client.removeQueries({ queryKey: ['conversation', conversationId] });
+  removeCachedHistory(client, { conversationId });
 }
 
 export function useDeleteConversation() {
@@ -207,8 +189,7 @@ export function useDeleteConversation() {
     },
     onSuccess: (_, conversationId) => {
       // Drop cached detail/messages so navigating back never shows stale data
-      queryClient.removeQueries({ queryKey: ['conversation', conversationId] });
-      queryClient.removeQueries({ queryKey: ['messages', conversationId] });
+      removeCachedConversation(queryClient, conversationId);
       // Navigate home if deleted conversation was active
       if (pathname === `/chats/${conversationId}`) {
         router.push('/');
@@ -519,8 +500,7 @@ export function useArchiveConversation() {
     onSuccess: (_, { conversationId, archived }) => {
       if (archived) {
         // Drop cached detail/messages so navigating back never shows stale data
-        queryClient.removeQueries({ queryKey: ['conversation', conversationId] });
-        queryClient.removeQueries({ queryKey: ['messages', conversationId] });
+        removeCachedConversation(queryClient, conversationId);
         // Navigate home if archived conversation was active
         if (pathname === `/chats/${conversationId}`) {
           router.push('/');
@@ -577,6 +557,7 @@ export function useArchiveAllConversations() {
   return useMutation({
     mutationFn: archiveAllConversations,
     onSuccess: () => {
+      removeCachedHistory(queryClient);
       queryClient.invalidateQueries({ queryKey: ['conversations', 'regular'] });
       queryClient.invalidateQueries({ queryKey: ['conversations', 'pinned'] });
       queryClient.invalidateQueries({ queryKey: ['conversations', 'archived'] });
@@ -608,6 +589,7 @@ export function useDeleteAllConversations() {
   return useMutation({
     mutationFn: deleteAllConversations,
     onSuccess: () => {
+      removeCachedHistory(queryClient);
       queryClient.invalidateQueries({ queryKey: ['conversations', 'regular'] });
       queryClient.invalidateQueries({ queryKey: ['conversations', 'pinned'] });
     },

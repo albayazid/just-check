@@ -49,9 +49,11 @@ export async function GET(
             .eq('clerk_user_id', clerkUserId)
             .eq('is_temporary', false)
             .is('deleted_at', null)
-            .single();
+            .maybeSingle();
 
-        if (convError || !conversation) {
+        // Only a confirmed absence should evict a previously readable history.
+        if (convError) throw convError;
+        if (!conversation) {
             return NextResponse.json({ error: 'Conversation not found' }, { status: 404 });
         }
 

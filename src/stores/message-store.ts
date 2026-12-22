@@ -1,31 +1,34 @@
 import { create } from 'zustand';
+import type { UIMessage } from 'ai';
 
-// IDEA: Potential renaming
-// you see this cannot only be used for starting conversation
-// they can also be used to send any message to a conversation from anywhere of the site
-
-interface Attachment {
+export interface ChatAttachment {
   url: string;
   originalName: string;
   mimeType: string;
 }
 
-interface ConversationStarter {
-  message: string;
-  UIModelId?: string;
-  /** Ephemeral chat mode carried across the home -> chat transition (like UIModelId). */
-  mode?: string | null;
-  attachments?: Attachment[];
+export interface ConversationStarter {
+  message: UIMessage;
+  UIModelId: string;
+  mode: string | null;
 }
 
 interface ConversationStarterState {
-  conversationStarter: ConversationStarter | null;
-  setConversationStarter: (conversationStarterData: ConversationStarter) => void;
-  clearConversationStarter: () => void;
+  starters: Record<string, ConversationStarter>;
+  setConversationStarter: (chatId: string, starter: ConversationStarter) => void;
+  clearConversationStarter: (chatId: string) => void;
 }
 
+// Only used for a regular creation that finished after navigation, before
+// /api/chat could run. Never hand off a live session or a temporary prompt.
 export const useConversationStarterStore = create<ConversationStarterState>((set) => ({
-  conversationStarter: null,
-  setConversationStarter: (conversationStarterData) => set({ conversationStarter: conversationStarterData }),
-  clearConversationStarter: () => set({ conversationStarter: null }),
+  starters: {},
+  setConversationStarter: (chatId, starter) => set(({ starters }) => ({
+    starters: { ...starters, [chatId]: starter },
+  })),
+  clearConversationStarter: (chatId) => set(({ starters }) => {
+    const remaining = { ...starters };
+    delete remaining[chatId];
+    return { starters: remaining };
+  }),
 }));

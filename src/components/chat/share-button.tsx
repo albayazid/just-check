@@ -24,6 +24,7 @@ export function ShareButton({
           <Button
             variant="ghost"
             size="icon"
+            aria-label="Share conversation"
             className="h-8 w-8"
             onClick={() => setDialogOpen(true)}
           >
