@@ -26,6 +26,9 @@ BEGIN
 END;
 $$;
 
+REVOKE EXECUTE ON FUNCTION public.check_conversation_folder() FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.check_conversation_folder() TO service_role;
+
 DROP TRIGGER IF EXISTS guard_conversation_folder ON public.conversations;
 CREATE TRIGGER guard_conversation_folder
   BEFORE INSERT OR UPDATE OF folder_id, clerk_user_id
