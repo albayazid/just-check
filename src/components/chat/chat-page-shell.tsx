@@ -5,6 +5,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { DefaultChatTransport, lastAssistantMessageIsCompleteWithToolCalls, type UIMessage } from 'ai';
 import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
 import { ChevronDown, WifiOff } from 'lucide-react';
+import dynamic from 'next/dynamic';
 import { toast } from 'sonner';
 import {
   useCallback,
@@ -20,7 +21,9 @@ import { ChatInput } from '@/components/chat-input';
 import { MessageRenderer } from '@/components/messages/renderers/MessageRenderer';
 import type { EditMessagePart } from '@/components/messages/renderers/UserMessage';
 import { useBranchSync } from '@/hooks/use-branch-sync';
-import { TEMPORARY_PATH } from '@/hooks/use-active-chat-id';
+import { getActiveFolderId, TEMPORARY_PATH } from '@/hooks/use-active-chat-id';
+import { FolderUnavailableError, useConversationsInFolder } from '@/hooks/use-conversations';
+import type { useFolder } from '@/hooks/use-folders';
 import { getLastRealMessageId, type SiblingInfo } from '@/hooks/use-branch-state';
 import type { useMessages } from '@/hooks/use-messages';
 import type { useConversationFeedback } from '@/hooks/use-conversation-feedback';
@@ -33,19 +36,27 @@ import {
 import { executeClientTool } from '@/lib/tools/client-executors';
 import type { ClientMessageMetadata } from '@/lib/conversation-history/types';
 import type { ChatAttachment, ConversationStarter } from '@/stores/message-store';
+import { createChatDraft } from '@/stores/chat-draft';
+import type { DraftDestination } from './draft-folder-menu';
+import { FolderHeading } from './folder-heading';
 import type { TemporaryChatActionsProps } from './temporary-chat-actions';
+
+const FolderConversations = dynamic(() => import('./folder-conversations'));
 
 type Turn = {
   UIModelId: string;
   mode: string | null;
   previousMessageId: string | null;
   isTemporary: boolean;
+  folderId?: string | null;
 };
 
 interface ChatPageShellProps {
   sessionId: string;
   chatId: string | null;
-  ensureConversation: (firstTurn: ConversationStarter, isTemporaryTurn: boolean) => Promise<string>;
+  ensureConversation: (firstTurn: ConversationStarter, isTemporaryTurn: boolean, folderId?: string | null) => Promise<string>;
+  destination?: DraftDestination;
+  folder?: ReturnType<typeof useFolder>;
   temporary?: {
     actions: TemporaryChatActionsProps;
     onTurnAccepted: () => void;
@@ -89,6 +100,8 @@ export function ChatPageShell({
   sessionId,
   chatId,
   ensureConversation,
+  destination,
+  folder,
   temporary,
   sessionMessages,
   feedback,
@@ -109,6 +122,15 @@ export function ChatPageShell({
     preserveTree, onTurnStarted, onTurnFinished,
   } = sessionMessages;
   const reduceMotion = useReducedMotion();
+  const [draft] = useState(() => createChatDraft());
+  const submittedDraft = useRef<ReturnType<typeof draft.getState> | null>(null);
+  useEffect(() => {
+    if (chatId) submittedDraft.current = null;
+  }, [chatId]);
+  const [unavailableFolder, setUnavailableFolder] = useState<string | null>(null);
+  const folderId = destination?.folderId;
+  const missingFolder = !!folderId && (unavailableFolder === folderId || folder?.data === null);
+  const folderBlocked = !!folderId && (missingFolder || !folder?.data);
   const sendingPaused = isLoadingHistory || !!temporary?.sendingPaused;
   const messagesContainerRef = useRef<HTMLDivElement>(null);
   const latestTurnRef = useRef<HTMLDivElement>(null);
@@ -149,7 +171,7 @@ export function ChatPageShell({
   const lastErrorRef = useRef<Error | null>(null);
   const inFlightTriggerRef = useRef<'submit-message' | 'regenerate-message' | null>(null);
   const turnRef = useRef<Turn | null>(null);
-  const [failedTurn, setFailedTurn] = useState<{ id: string; turn: Turn } | null>(null);
+  const [failedTurn, setFailedTurn] = useState<{ id: string; turn: Turn; canChangeFolder?: boolean } | null>(null);
   const failedUserIds = useMemo(() => new Set(failedTurn ? [failedTurn.id] : []), [failedTurn]);
   const [failedAssistantId, setFailedAssistantId] = useState<string | null>(null);
 
@@ -167,7 +189,7 @@ export function ChatPageShell({
         onTurnStarted();
         const { UIModelId, mode, previousMessageId, isTemporary } = turn;
         const message = messages[messages.length - 1];
-        const id = chatId ?? await ensureConversation({ message, UIModelId, mode }, isTemporary);
+        const id = chatId ?? await ensureConversation({ message, UIModelId, mode }, isTemporary, turn.folderId);
         const continuation = message.role === 'assistant';
         return {
           body: {
@@ -234,7 +256,11 @@ export function ChatPageShell({
   });
   const isGenerating = status === 'streaming';
   const isLoading = status === 'submitted' || !!pendingFirstTurn || sendingPaused;
-  const canSendMessages = !!hasAllowance && !isLoading && !isGenerating;
+  const readyToSend = !!hasAllowance && !isLoading && !isGenerating;
+  const canSendMessages = readyToSend && !folderBlocked;
+  // A folder can disappear from the list after a lost create response. Let
+  // Retry check that original request before offering a different destination.
+  const canRetry = readyToSend && (!folderBlocked || (!!failedTurn?.turn.folderId && !failedTurn.canChangeFolder));
 
   // Recover from a failed generation. Runs from onFinish (one shot per request,
   // authoritative messages) so there's no re-entrancy risk.
@@ -254,7 +280,22 @@ export function ChatPageShell({
         trigger,
       });
 
-      if (kind === 'already-saved' && temporary) {
+      if (lastErrorRef.current instanceof FolderUnavailableError && turnRef.current?.folderId &&
+          recovery.kind === 'failed-user-message') {
+        setUnavailableFolder(turnRef.current.folderId);
+        const nextDraft = draft.getState();
+        // Preserve a follow-up already being written. In that case keep the
+        // submitted turn visible and let Retry use an explicitly changed folder.
+        if (submittedDraft.current && !nextDraft.inputValue && !nextDraft.attachedFiles.length) {
+          draft.setState(submittedDraft.current);
+          submittedDraft.current = null;
+          setMessages([]);
+          queryClient.setQueryData(messagesQueryKey, { messages: [] });
+          setAnchorId(null);
+        } else {
+          setFailedTurn({ id: recovery.failedUserId, turn: turnRef.current, canChangeFolder: true });
+        }
+      } else if (kind === 'already-saved' && temporary) {
         // Retrying a private turn in a saved conversation would change its privacy.
         temporary.onAlreadySaved();
       } else if (recovery.kind === 'failed-user-message' && turnRef.current) {
@@ -272,7 +313,7 @@ export function ChatPageShell({
       inFlightTriggerRef.current = null;
       clearError();
     },
-    [clearError, temporary],
+    [clearError, draft, messagesQueryKey, queryClient, setMessages, temporary],
   );
 
   // Remove all failed ghosts from the cache and clear the tracking set.
@@ -295,16 +336,17 @@ export function ChatPageShell({
   // Reuse the message ID and the original request settings. The user may have
   // already picked a different model and attached files for their next turn.
   const handleRetryUserMessage = useCallback((messageId: string) => {
-    if (!canSendMessages || failedTurn?.id !== messageId || failedTurn.turn.isTemporary !== !!temporary) return;
+    if (!canRetry || failedTurn?.id !== messageId || failedTurn.turn.isTemporary !== !!temporary) return;
     const failedMsg = messages.find((m) => m.id === messageId);
     if (!failedMsg || failedMsg.role !== 'user') return;
 
-    turnRef.current = failedTurn.turn;
+    const turn = failedTurn.canChangeFolder ? { ...failedTurn.turn, folderId } : failedTurn.turn;
+    turnRef.current = turn;
     temporary?.onAwaitingAcceptanceChange(true);
     setFailedTurn(null);
     inFlightTriggerRef.current = 'submit-message';
-    void sendMessage({ messageId, parts: failedMsg.parts }, { metadata: failedTurn.turn });
-  }, [canSendMessages, failedTurn, messages, sendMessage, temporary]);
+    void sendMessage({ messageId, parts: failedMsg.parts }, { metadata: turn });
+  }, [canRetry, failedTurn, folderId, messages, sendMessage, temporary]);
 
   // Refresh allowance when a generation ends, whether successfully or with error.
   const prevStatusRef = useRef(status);
@@ -389,6 +431,7 @@ export function ChatPageShell({
     previousMessageId,
     // A privacy toggle updates the browser synchronously, ahead of Next.
     isTemporary: chatId ? !!temporary : window.location.pathname === TEMPORARY_PATH,
+    folderId: chatId ? null : getActiveFolderId(window.location.pathname),
   }), [chatId, currentUIModelId, currentModeId, temporary]);
 
   const handleSendMessage = useCallback((text: string, attachments?: ChatAttachment[]) => {
@@ -406,11 +449,12 @@ export function ChatPageShell({
     setMessages(validDisplayedMessages);
     clearFailedGhosts();
 
+    submittedDraft.current = folderId ? draft.getState() : null;
     submitTurn(
       { id: uuidv4(), role: 'user', parts: buildMessageParts(text, attachments) },
       captureTurn(getLastRealMessageId(validDisplayedMessages)),
     );
-  }, [canSendMessages, captureTurn, clearFailedGhosts, displayedMessages, failedUserIds, submitTurn, setMessages]);
+  }, [canSendMessages, captureTurn, clearFailedGhosts, displayedMessages, draft, failedUserIds, folderId, submitTurn, setMessages]);
 
   const handleEditMessage = useCallback((parts: EditMessagePart[], previousMessageId: string | null) => {
     if (!canSendMessages) {
@@ -427,6 +471,7 @@ export function ChatPageShell({
       setMessages([]);
     }
 
+    submittedDraft.current = null;
     submitTurn({ id: uuidv4(), role: 'user', parts }, captureTurn(previousMessageId));
   }, [branchState, canSendMessages, captureTurn, clearFailedGhosts, submitTurn, setMessages, toUIMessage]);
 
@@ -467,6 +512,9 @@ export function ChatPageShell({
   const latestTurnId = latestTurn?.[0].id;
   const anchored = latestTurnId === anchorId;
   const showWelcome = !chatId && !turns.length && !pendingFirstTurn;
+  const showFolder = showWelcome && !!folderId;
+  const folderList = useConversationsInFolder(showFolder && !missingFolder ? folderId : null);
+  const hasFolderChats = showFolder && !!folder?.data && !!folderList.data?.pages[0]?.conversations.length;
   const waitingForReply = status === 'submitted' && displayedMessages.at(-1)?.role === 'user';
 
   // Give the newest question a viewport's worth of space and position it once.
@@ -532,13 +580,13 @@ export function ChatPageShell({
         failedAssistantId={failedAssistantId}
         failedUserIds={failedUserIds}
         onRetryUserMessage={handleRetryUserMessage}
-        canSendMessages={canSendMessages}
+        canSendMessages={failedTurn?.id === message.id ? canRetry : canSendMessages}
       />
     );
   };
 
   return (
-    <div className="relative flex h-full w-full flex-col justify-center-safe overflow-y-auto bg-background">
+    <div className={`relative flex h-full w-full flex-col overflow-y-auto bg-background ${hasFolderChats ? 'justify-start pt-4 md:pt-[6vh]' : 'justify-center-safe'}`}>
       <div className={showWelcome ? 'hidden' : 'relative min-h-0 flex-1'}>
         <div
           ref={messagesContainerRef}
@@ -584,11 +632,31 @@ export function ChatPageShell({
       </div>
 
       <AnimatePresence initial={false} mode="popLayout">
-        {showWelcome && (
+        {showFolder && folder && destination ? (
+          <motion.div
+            key={folderId}
+            className="mb-6 w-full shrink-0 px-4"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0, pointerEvents: 'none' }}
+            transition={{ duration: reduceMotion ? 0 : 0.18 }}
+          >
+            <motion.div
+              className="mx-auto max-w-3xl"
+              layout={reduceMotion ? false : 'position'}
+              layoutDependency={hasFolderChats}
+              transition={{ layout: { duration: 0.3, ease: [0.32, 0, 0.2, 1] } }}
+            >
+              <FolderHeading folder={folder} missing={missingFolder} onDeleted={() => destination.onChange(null)} />
+            </motion.div>
+          </motion.div>
+        ) : showWelcome && (
           <motion.h1
             key="welcome"
             className="mb-8 h-10 w-full shrink-0 text-center text-2xl font-bold text-foreground md:h-12 md:text-3xl"
             aria-live="polite"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             transition={{ duration: reduceMotion ? 0 : 0.15 }}
           >
@@ -598,17 +666,25 @@ export function ChatPageShell({
       </AnimatePresence>
       <div className="shrink-0 px-4">
         <div className="mx-auto w-full max-w-3xl">
+          {missingFolder && failedTurn?.canChangeFolder && (
+            <p role="alert" className="mb-3 text-center text-sm text-muted-foreground">
+              Folder unavailable. Choose another folder or No folder in Chat options, then retry.
+            </p>
+          )}
           <motion.div
             layout={reduceMotion ? false : 'position'}
-            layoutDependency={showWelcome}
+            layoutDependency={hasFolderChats ? 'folder' : showWelcome ? 'welcome' : 'chat'}
             transition={{ layout: { duration: 0.3, ease: [0.32, 0, 0.2, 1] } }}
           >
             <ChatInput
+              draftStore={draft}
+              destination={showWelcome || failedTurn?.canChangeFolder ? destination : undefined}
+              sendDisabled={folderBlocked}
               onSubmit={handleSendMessage}
               isLoading={isLoading}
               isAiGenerating={isGenerating}
               onStopGenerating={stop}
-              placeholder="Type your message..."
+              placeholder={showFolder ? 'Start a chat in this folder…' : 'Type your message...'}
               selectedUIModelId={currentUIModelId}
               onUIModelChange={handleUIModelChange}
               selectedModeId={currentModeId}
@@ -628,6 +704,30 @@ export function ChatPageShell({
           )}
         </div>
       </div>
+      <AnimatePresence initial={false} mode="popLayout">
+        {showFolder && folder?.data && !missingFolder && (
+          <motion.div
+            key={folderId}
+            className="mt-6 w-full shrink-0 px-4"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0, pointerEvents: 'none' }}
+            transition={{ duration: reduceMotion ? 0 : 0.2 }}
+          >
+            {hasFolderChats ? (
+              <FolderConversations list={folderList} />
+            ) : (
+              <div className="text-center text-sm text-muted-foreground">
+                {folderList.isPending ? (
+                  <span role="status">Loading conversations…</span>
+                ) : folderList.isError ? (
+                  <button className="underline" onClick={() => void folderList.refetch()}>Couldn’t load conversations. Try again</button>
+                ) : 'You can also move existing chats here.'}
+              </div>
+            )}
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }

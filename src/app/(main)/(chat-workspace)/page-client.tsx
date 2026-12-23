@@ -4,7 +4,7 @@ import { usePathname } from 'next/navigation';
 import { useAuth } from '@clerk/nextjs';
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import ChatSession from '@/components/chat/chat-session';
-import { getActiveChatId, NEW_CHAT_EVENT, TEMPORARY_PATH } from '@/hooks/use-active-chat-id';
+import { isChatWorkspacePath, NEW_CHAT_EVENT, TEMPORARY_PATH } from '@/hooks/use-active-chat-id';
 
 function subscribeToHistoryNavigation(notify: () => void) {
   window.addEventListener('popstate', notify);
@@ -35,6 +35,11 @@ export default function ChatWorkspace() {
     setRoute(current => ({ ...current, pathname: path, historyEntryId: nextHistoryEntryId }));
   }, []);
 
+  const pushRoute = useCallback((path: string) => {
+    window.history.pushState(null, '', path);
+    setRoute(current => ({ ...current, pathname: path, historyEntryId: null }));
+  }, []);
+
   useEffect(() => {
     const resetChatSession = () => setRoute(current => ({ ...current, sessionKey: current.sessionKey + 1 }));
     const onPageHide = () => {
@@ -48,6 +53,14 @@ export default function ChatWorkspace() {
     };
   }, []);
 
-  if (!userId || (pathname !== '/' && pathname !== TEMPORARY_PATH && !getActiveChatId(pathname))) return null;
-  return <ChatSession key={`${userId}:${route.sessionKey}`} userId={userId} pathname={pathname} replaceRoute={replaceRoute} />;
+  if (!userId || !isChatWorkspacePath(pathname)) return null;
+  return (
+    <ChatSession
+      key={`${userId}:${route.sessionKey}`}
+      userId={userId}
+      pathname={pathname}
+      replaceRoute={replaceRoute}
+      pushRoute={pushRoute}
+    />
+  );
 }

@@ -6,6 +6,7 @@ import ChatHeader from '@/components/chat/chat-header';
 import { ChatPageShell } from '@/components/chat/chat-page-shell';
 import { ChatHistorySkeleton } from '@/components/messages/renderers/ChatHistorySkeleton';
 import { useMessages } from '@/hooks/use-messages';
+import { useFolder } from '@/hooks/use-folders';
 import { useConversationFeedback } from '@/hooks/use-conversation-feedback';
 import { useSubscriptionAndAllowanceStatus } from '@/hooks/use-subscription-and-allowance';
 import { isConfirmedTemporary, useChatLifecycle, type ChatRoute } from '@/hooks/use-chat-lifecycle';
@@ -14,9 +15,10 @@ import { useConversationStarterStore } from '@/stores/message-store';
 export default function ChatSession({ userId, ...route }: ChatRoute & { userId: string }) {
   const router = useRouter();
   const {
-    origin, sessionId, chatId, isTemporary, creationTitle, ensureConversation,
-    saveToHistory, saveStatus, onAlreadySaved,
+    origin, sessionId, chatId, isTemporary, creationTitle, ensureConversation, draftFolderId, changeDraftFolder,
+    saveToHistory, saveStatus, onAlreadySaved, toggleTemporary,
   } = useChatLifecycle(route);
+  const folder = useFolder(draftFolderId);
   // Only reopened conversations load history or recover a delayed first turn.
   const reopenedChatId = origin === 'existing' ? chatId : null;
   const pendingFirstTurn = useConversationStarterStore(state =>
@@ -58,9 +60,11 @@ export default function ChatSession({ userId, ...route }: ChatRoute & { userId: 
     <div className="flex h-full w-full flex-col">
       <ChatHeader
         chatId={chatId}
+        draftFolderId={draftFolderId}
+        draftFolderName={draftFolderId ? folder.data?.name : undefined}
         creationTitle={creationTitle}
         currentLeafMessageId={visibleLeafMessageId}
-        replaceRoute={route.replaceRoute}
+        onToggleTemporary={toggleTemporary}
         temporary={temporaryActions}
       />
       {/*
@@ -71,6 +75,8 @@ export default function ChatSession({ userId, ...route }: ChatRoute & { userId: 
         <ChatPageShell
           sessionId={sessionId}
           chatId={chatId}
+          destination={chatId || isTemporary ? undefined : { folderId: draftFolderId, onChange: changeDraftFolder }}
+          folder={draftFolderId ? folder : undefined}
           ensureConversation={ensureConversation}
           temporary={temporaryActions ? {
             actions: temporaryActions,

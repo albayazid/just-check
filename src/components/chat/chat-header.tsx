@@ -2,13 +2,14 @@
 
 import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
-import { Check, MessageCirclePlus, X } from 'lucide-react';
+import { Check, Folder, MessageCirclePlus, X } from 'lucide-react';
 import BrandHeader from '@/components/common/brand-header';
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
-import { isConfirmedTemporary, type ChatRoute } from '@/hooks/use-chat-lifecycle';
+import { isConfirmedTemporary } from '@/hooks/use-chat-lifecycle';
 import { useConversation } from '@/hooks/use-conversation';
+import { useFolder } from '@/hooks/use-folders';
 import { useRenameConversation } from '@/hooks/use-conversations';
 import { APP_BRAND_NAME } from '@/lib/branding-constants';
 import { chatErrorMessage } from '@/lib/chat-error';
@@ -17,22 +18,25 @@ import { TemporaryChatActions, TemporaryChatToggle, type TemporaryChatActionsPro
 
 interface ChatHeaderProps {
   chatId: string | null;
+  draftFolderId: string | null;
+  draftFolderName?: string;
   creationTitle: string | null | undefined;
   currentLeafMessageId: string | null;
-  replaceRoute: ChatRoute['replaceRoute'];
+  onToggleTemporary: () => void;
   temporary?: TemporaryChatActionsProps;
 }
 
 const UNTITLED = 'Untitled Conversation';
 
 export default function ChatHeader({
-  chatId, creationTitle, currentLeafMessageId, replaceRoute, temporary,
+  chatId, draftFolderId, draftFolderName, creationTitle, currentLeafMessageId, onToggleTemporary, temporary,
 }: ChatHeaderProps) {
   // Only history chats use the shared metadata cache. On save it is already
   // seeded with the server's title, which can differ from the private one.
   const { data, isPending } = useConversation(temporary ? null : chatId);
   const regular = chatId && !temporary && data?.is_temporary === false ? data : null;
-  const started = !!chatId || creationTitle !== undefined;
+  const started = !!chatId || creationTitle !== undefined || !!currentLeafMessageId;
+  const folderId = regular?.folder_id ?? draftFolderId;
   const title = (temporary || !chatId ? creationTitle : regular?.title) || UNTITLED;
   const saveStatus = temporary?.saveStatus;
   const alreadySaved = saveStatus === 'already-saved';
@@ -44,15 +48,35 @@ export default function ChatHeader({
     if (saveStatus) {
       if (isConfirmedTemporary(saveStatus)) tabTitle = 'Temporary Chat';
     } else if (!chatId) {
-      tabTitle = 'New Chat';
+      tabTitle = draftFolderId ? draftFolderName ?? 'Folder' : 'New Chat';
     } else if (regular) {
       tabTitle = title;
     }
-    document.title = `${tabTitle} - ${APP_BRAND_NAME}`;
-  }, [chatId, regular, saveStatus, title]);
+    const nextTitle = `${tabTitle} - ${APP_BRAND_NAME}`;
+    // Cached metadata may be ready while Next is replacing the route's title.
+    // Keep a temporary title only until the new route supplies its own node.
+    if (!document.head.querySelector('title')) {
+      const fallback = document.createElement('title');
+      fallback.textContent = nextTitle;
+      document.head.append(fallback);
+      const observer = new MutationObserver(() => {
+        if (document.head.querySelectorAll('title').length < 2) return;
+        observer.disconnect();
+        fallback.remove();
+        document.title = nextTitle;
+      });
+      observer.observe(document.head, { childList: true });
+      return () => {
+        observer.disconnect();
+        fallback.remove();
+      };
+    }
+    document.title = nextTitle;
+  }, [chatId, regular, saveStatus, title, draftFolderId, draftFolderName]);
 
   const identity = started ? (
     <div className="flex min-w-0 items-center gap-1">
+      {folderId && <FolderBreadcrumb folderId={folderId} />}
       {editing && regular && chatId ? (
         <TitleEditor chatId={chatId} title={regular.title} onClose={() => setEditing(false)} />
       ) : (
@@ -74,7 +98,7 @@ export default function ChatHeader({
   return (
     <>
       <BrandHeader identity={identity}>
-        {chatId && (
+        {(chatId || draftFolderId) && (
           <Tooltip>
             <TooltipTrigger asChild>
               <Link
@@ -89,7 +113,7 @@ export default function ChatHeader({
           </Tooltip>
         )}
         {!chatId ? (
-          <TemporaryChatToggle isTemporary={!!temporary} disabled={started} replaceRoute={replaceRoute} />
+          !draftFolderId && <TemporaryChatToggle isTemporary={!!temporary} disabled={started} onToggle={onToggleTemporary} />
         ) : temporary ? (
           !alreadySaved && <TemporaryChatActions {...temporary} />
         ) : regular && (
@@ -107,6 +131,26 @@ export default function ChatHeader({
           <Link href={`/chats/${chatId}`} className="font-medium underline">Open saved chat</Link>
         </div>
       )}
+    </>
+  );
+}
+
+function FolderBreadcrumb({ folderId }: { folderId: string }) {
+  const { data: folder } = useFolder(folderId);
+  if (folder === null) return null;
+  return (
+    <>
+      <Link
+        href={`/folders/${folderId}`}
+        prefetch={false}
+        title={folder?.name}
+        aria-label={folder ? `Back to ${folder.name}` : 'Back to folder'}
+        className="flex h-9 max-w-[min(22vw,16rem)] shrink-0 items-center gap-2 rounded-lg px-2 text-sm text-muted-foreground hover:bg-accent hover:text-foreground"
+      >
+        <Folder className="size-4 shrink-0" style={{ color: folder?.color || undefined }} />
+        <span className="hidden truncate md:block">{folder?.name}</span>
+      </Link>
+      <span aria-hidden="true" className="text-muted-foreground/60">/</span>
     </>
   );
 }

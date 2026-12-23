@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { useRouter, usePathname } from 'next/navigation';
 import { useIsTouchDevice } from '@/hooks/use-touch-device';
 import { useConversations, usePinnedConversations, useRenameConversation, usePinConversation, useArchiveConversation, usePinnedCount, useForkConversation } from '@/hooks/use-conversations';
-import { useFolders, useCreateFolder, useUpdateFolder, useDeleteFolder, useFolderLimit } from '@/hooks/use-folders';
+import { useFolders, useCreateFolder, useUpdateFolder, useFolderLimit } from '@/hooks/use-folders';
 import { useSubscription } from '@/hooks/use-subscription';
 import { getPlanDisplayName } from '@/lib/subscription-utils';
 import { useUser, useAuth } from '@clerk/nextjs';
@@ -72,10 +72,12 @@ import {
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { FolderDialog } from '@/components/folder-dialog';
+import { DeleteFolderDialog, FolderActionsMenu } from '@/components/folder-actions';
 import { DeleteConversationDialog } from '@/components/conversations/delete-conversation-dialog';
 import { MoveToFolderDialog } from '@/components/conversations/move-to-folder-dialog';
 import { ShareDialog } from '@/components/chat/share-dialog';
-import { NEW_CHAT_EVENT, useActiveChatId } from '@/hooks/use-active-chat-id';
+import { getActiveFolderId, NEW_CHAT_EVENT, useActiveChatId } from '@/hooks/use-active-chat-id';
+import { useCachedConversationFolder } from '@/hooks/use-conversation';
 import type { StoredConversation, ConversationFolder } from '@/lib/chat-history';
 
 const MENU_ACTION_HOVER_REVEAL =
@@ -117,8 +119,7 @@ function ChatSidebar() {
   const [folderDialogOpen, setFolderDialogOpen] = useState(false);
   const [folderToEdit, setFolderToEdit] = useState<ConversationFolder | null>(null);
   const [folderDialogError, setFolderDialogError] = useState<string | null>(null);
-  const [deleteFolderDialogOpen, setDeleteFolderDialogOpen] = useState(false);
-  const [folderToDelete, setFolderToDelete] = useState<string | null>(null);
+  const [folderToDelete, setFolderToDelete] = useState<ConversationFolder | null>(null);
 
   // Chat history (TanStack Query)
   const { data, fetchNextPage, hasNextPage, isPending, isFetchingNextPage } = useConversations();
@@ -137,8 +138,8 @@ function ChatSidebar() {
   const { data: foldersData, isPending: foldersLoading } = useFolders({ enabled: shouldFetchFolders });
   const createFolder = useCreateFolder();
   const updateFolder = useUpdateFolder();
-  const deleteFolder = useDeleteFolder();
-  const [activeFolderId, setActiveFolderId] = useState<string | null>(null);
+  const conversationFolderId = useCachedConversationFolder(activeConversationId);
+  const activeFolderId = getActiveFolderId(pathname) ?? conversationFolderId;
 
   const { data: folderLimitData } = useFolderLimit({ enabled: foldersExpanded });
 
@@ -278,7 +279,7 @@ function ChatSidebar() {
               ) : (
                 <>
                   {folders.map((folder) => {
-                    const isActive = pathname === `/folders/${folder.id}`;
+                    const isActive = activeFolderId === folder.id;
                     return (
                       <SidebarMenuItem key={folder.id} className="rounded-md hover:bg-sidebar-accent">
                         <SidebarMenuButton
@@ -293,35 +294,19 @@ function ChatSidebar() {
                           )}
                           <span className="truncate">{folder.name}</span>
                         </SidebarMenuButton>
-                        <DropdownMenu modal={false}>
-                          <DropdownMenuTrigger asChild>
-                            <SidebarMenuAction className={cn('hover:bg-sidebar!', !isTouchDevice && MENU_ACTION_HOVER_REVEAL)}>
-                              <MoreHorizontal />
-                              <span className="sr-only">Folder options</span>
-                            </SidebarMenuAction>
-                          </DropdownMenuTrigger>
-                          <DropdownMenuContent side="bottom" align="end" className="min-w-45">
-                            <DropdownMenuItem
-                              onSelect={() => {
-                                setFolderToEdit(folder);
-                                setFolderDialogError(null);
-                                setFolderDialogOpen(true);
-                              }}
-                              >
-                                <PencilLine /> Edit
-                              </DropdownMenuItem>
-                              <DropdownMenuSeparator />
-                              <DropdownMenuItem
-                                variant="destructive"
-                                onSelect={() => {
-                                  setFolderToDelete(folder.id);
-                                setDeleteFolderDialogOpen(true);
-                              }}
-                            >
-                              <Trash2 /> Delete
-                            </DropdownMenuItem>
-                          </DropdownMenuContent>
-                        </DropdownMenu>
+                        <FolderActionsMenu
+                          onEdit={() => {
+                            setFolderToEdit(folder);
+                            setFolderDialogError(null);
+                            setFolderDialogOpen(true);
+                          }}
+                          onDelete={() => setFolderToDelete(folder)}
+                        >
+                          <SidebarMenuAction className={cn('hover:bg-sidebar!', !isTouchDevice && MENU_ACTION_HOVER_REVEAL)}>
+                            <MoreHorizontal />
+                            <span className="sr-only">Folder options</span>
+                          </SidebarMenuAction>
+                        </FolderActionsMenu>
                       </SidebarMenuItem>
                     );
                   })}
@@ -687,46 +672,20 @@ function ChatSidebar() {
       />
 
       {/* Delete folder */}
-      <Dialog
-        open={deleteFolderDialogOpen}
-        onOpenChange={(open) => {
-          setDeleteFolderDialogOpen(open);
-          if (!open) setFolderToDelete(null);
-        }}
-      >
-        <DialogContent className="sm:max-w-md" showCloseButton={false}>
-          <DialogHeader>
-            <DialogTitle>Delete Folder?</DialogTitle>
-            <DialogDescription>
-              This will permanently delete the folder and all chats inside it. To keep your chats, move them to another folder or back to your regular chat list before deleting.
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter className="gap-3 sm:justify-end">
-            <Button variant="secondary" onClick={() => setDeleteFolderDialogOpen(false)}>
-              Cancel
-            </Button>
-            <Button
-              variant="destructive"
-              onClick={() => {
-                if (folderToDelete) {
-                  deleteFolder.mutate(folderToDelete);
-                  if (activeFolderId === folderToDelete) {
-                    setActiveFolderId(null);
-                  }
-                }
-                setDeleteFolderDialogOpen(false);
-                setFolderToDelete(null);
-              }}
-            >
-              Delete
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      {folderToDelete && (
+        <DeleteFolderDialog
+          folder={folderToDelete}
+          onClose={() => setFolderToDelete(null)}
+          onDeleted={() => {
+            if (conversationFolderId === folderToDelete.id && window.location.pathname === pathname) navigate('/');
+          }}
+        />
+      )}
 
       {/* Move to folder */}
       <MoveToFolderDialog
         conversationId={conversationToMove}
+        currentFolderId={conversationToMove ? pinnedConversations.find(chat => chat.id === conversationToMove)?.folder_id : null}
         open={moveToFolderDialogOpen}
         onOpenChange={(open) => {
           setMoveToFolderDialogOpen(open);

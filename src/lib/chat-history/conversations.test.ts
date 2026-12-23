@@ -9,6 +9,7 @@ import { createMockSupabaseClient, pgError } from "@/test/mocks/supabase";
 import { buildStoredConversation } from "@/test/factories";
 import {
   listConversations,
+  listConversationsWithFilters,
   pinConversation,
   unpinConversation,
   archiveConversation,
@@ -79,6 +80,26 @@ describe("listConversations — pagination", () => {
     installSupabase({ conversations: { data: [], error: null } });
     const result = await listConversations({ clerkUserId: "user-1" });
     expect(result.totalCount).toBe(0);
+  });
+});
+
+describe("folder conversation visibility", () => {
+  it.each(["folder-1", null])("lists only saved non-archived chats for destination %s", async folderId => {
+    const client = createMockSupabaseClient({ tables: { conversations: { data: [], error: null } } });
+    vi.mocked(getSupabaseAdminClient).mockReturnValue(client as never);
+    await listConversationsWithFilters({ clerkUserId: "user-1", folderId });
+    const table = client.from("conversations");
+    expect(table.eq).toHaveBeenCalledWith("clerk_user_id", "user-1");
+    expect(table.eq).toHaveBeenCalledWith("is_temporary", false);
+    expect(table.is).toHaveBeenCalledWith("archived_at", null);
+    expect(table.is).toHaveBeenCalledWith("deleted_at", null);
+    if (folderId) {
+      expect(table.eq).toHaveBeenCalledWith("folder_id", folderId);
+      expect(table.is).not.toHaveBeenCalledWith("pinned_at", null);
+    } else {
+      expect(table.is).toHaveBeenCalledWith("folder_id", null);
+      expect(table.is).toHaveBeenCalledWith("pinned_at", null);
+    }
   });
 });
 

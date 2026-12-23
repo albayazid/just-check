@@ -112,7 +112,7 @@ export default function RegularChatActions({
         </DropdownMenuContent>
       </DropdownMenu>
       <DeleteConversationDialog conversationId={chatId} open={deleteOpen} onOpenChange={setDeleteOpen} />
-      <MoveToFolderDialog conversationId={chatId} open={moveOpen} onOpenChange={setMoveOpen} />
+      <MoveToFolderDialog conversationId={chatId} currentFolderId={conversation.folder_id} open={moveOpen} onOpenChange={setMoveOpen} />
     </>
   );
 }

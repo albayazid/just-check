@@ -77,7 +77,7 @@ export function useMessages({ userId, sessionId, regularChatId, isReopened, hasP
   const unavailable = history.error instanceof HistoryUnavailableError;
   useEffect(() => {
     if (!regularChatId) return;
-    if (unavailable) removeCachedHistory(client, { conversationId: regularChatId });
+    if (unavailable) removeCachedHistory(client, { conversationIds: new Set([regularChatId]) });
     else recordHistoryVisit(client, userId, regularChatId);
   }, [client, regularChatId, unavailable, userId]);
 

@@ -4,6 +4,7 @@ import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { QueryProvider } from '@/providers/query-provider';
 import { useDeleteAllConversations, useDeleteConversation } from './use-conversations';
+import { useDeleteFolder } from './use-folders';
 import { useMessages } from './use-messages';
 
 const auth = vi.hoisted(() => ({ userId: 'owner' as string | null, isLoaded: true }));
@@ -129,4 +130,24 @@ it('removes only the deleted chat, then clears the remaining history on delete a
   await act(() => result.current.removeAll.mutateAsync());
   expect(client.getQueriesData({ queryKey: ['conversationMessages'] })).toEqual([]);
   expect(client.getQueriesData({ queryKey: ['conversationFeedback'] })).toEqual([]);
+});
+
+it('evicts the deleted folder’s chats even when their rows are not loaded, keeping unrelated history fresh', async () => {
+  const client = new QueryClient();
+  for (const id of ['first', 'second', 'other']) {
+    client.setQueryData(historyKey(id), saved);
+    client.setQueryData(['conversationFeedback', 'owner', id], {});
+    client.setQueryData(['conversation', id], { title: id });
+  }
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ success: true, deletedConversationIds: ['first', 'second'] })));
+  const { result } = renderHook(useDeleteFolder, { wrapper: withClient(client) });
+  await act(async () => { await result.current.mutateAsync('folder'); });
+  for (const id of ['first', 'second']) {
+    expect(client.getQueryData(historyKey(id))).toBeUndefined();
+    expect(client.getQueryData(['conversationFeedback', 'owner', id])).toBeUndefined();
+    expect(client.getQueryData(['conversation', id])).toBeUndefined();
+  }
+  expect(client.getQueryData(historyKey('other'))).toEqual(saved);
+  expect(client.getQueryState(historyKey('other'))?.isInvalidated).toBe(false);
+  expect(client.getQueryData(['conversationFeedback', 'owner', 'other'])).toEqual({});
 });

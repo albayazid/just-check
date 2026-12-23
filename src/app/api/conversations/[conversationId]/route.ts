@@ -27,7 +27,7 @@ export async function GET(
 
     const { data, error } = await supabase
       .from('conversations')
-      .select('title, pinned_at, archived_at, is_temporary')
+      .select('title, pinned_at, archived_at, is_temporary, folder_id')
       .eq('id', conversationId)
       .eq('clerk_user_id', clerkUserId)
       .is('deleted_at', null)
@@ -42,6 +42,7 @@ export async function GET(
       pinned_at: data.pinned_at,
       archived_at: data.archived_at,
       is_temporary: data.is_temporary,
+      folder_id: data.is_temporary ? null : data.folder_id,
     });
   } catch (error) {
     if (error instanceof z.ZodError) {

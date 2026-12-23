@@ -8,13 +8,12 @@ import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger,
 } from '@/components/ui/dialog';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
-import { TEMPORARY_PATH } from '@/hooks/use-active-chat-id';
-import { isConfirmedTemporary, type ChatRoute, type SaveStatus } from '@/hooks/use-chat-lifecycle';
+import { isConfirmedTemporary, type SaveStatus } from '@/hooks/use-chat-lifecycle';
 
-export function TemporaryChatToggle({ isTemporary, disabled, replaceRoute }: {
+export function TemporaryChatToggle({ isTemporary, disabled, onToggle }: {
   isTemporary: boolean;
   disabled: boolean;
-  replaceRoute: ChatRoute['replaceRoute'];
+  onToggle: () => void;
 }) {
   return (
     <Tooltip>
@@ -26,7 +25,7 @@ export function TemporaryChatToggle({ isTemporary, disabled, replaceRoute }: {
           aria-pressed={isTemporary}
           disabled={disabled}
           onMouseDown={event => event.preventDefault()}
-          onClick={() => replaceRoute(window.location.pathname === TEMPORARY_PATH ? '/' : TEMPORARY_PATH)}
+          onClick={onToggle}
         >
           {isTemporary ? <MessageCircleDashedCheck className="size-5" /> : <MessageCircleDashed className="size-5" />}
         </Button>

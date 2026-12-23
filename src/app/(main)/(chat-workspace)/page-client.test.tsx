@@ -22,9 +22,10 @@ vi.mock('@/hooks/use-subscription-and-allowance', () => ({
 vi.mock('@/components/ui/sidebar', () => ({ useSidebar: () => ({ toggleSidebar: vi.fn() }) }));
 vi.mock('@/components/chat/regular-chat-actions', () => ({ default: () => null }));
 vi.mock('@/components/messages/renderers/MessageRenderer', () => ({
-  MessageRenderer: ({ message, failedUserIds, onRetryUserMessage, onBranchPrevious, onRegenerate, onEdit }: {
+  MessageRenderer: ({ message, failedUserIds, canSendMessages, onRetryUserMessage, onBranchPrevious, onRegenerate, onEdit }: {
     message: UIMessage;
     failedUserIds: Set<string>;
+    canSendMessages: boolean;
     onRetryUserMessage: (id: string) => void;
     onBranchPrevious?: () => void;
     onRegenerate?: () => void;
@@ -32,7 +33,7 @@ vi.mock('@/components/messages/renderers/MessageRenderer', () => ({
   }) => (
     <>
       <p>{message.parts.map(part => part.type === 'text' ? part.text : '')}</p>
-      {failedUserIds.has(message.id) && <button onClick={() => onRetryUserMessage(message.id)}>Retry</button>}
+      {failedUserIds.has(message.id) && <button disabled={!canSendMessages} onClick={() => onRetryUserMessage(message.id)}>Retry</button>}
       {onBranchPrevious && <button onClick={onBranchPrevious}>Previous branch</button>}
       {onRegenerate && <button onClick={onRegenerate}>Regenerate</button>}
       {onEdit && <button onClick={() => onEdit([{ type: 'text', text: 'Edited question' }])}>Edit</button>}
@@ -75,6 +76,489 @@ afterEach(() => {
 });
 
 const otherChatId = 'ff623dc1-3180-49d8-9d13-566dccf69ed5';
+const folderId = '0adb49e2-08b3-4f3b-8519-d8a9697a6fbb';
+const folderPath = `/folders/${folderId}`;
+const folderListUrl = `/api/conversations/list?folder_id=${folderId}&limit=20`;
+const folder = { id: folderId, name: 'Research', color: '#3b82f6', clerk_user_id: 'user' };
+const otherFolder = { ...folder, id: 'f959e627-f086-43c9-99a3-5829d8009ab7', name: 'Writing' };
+const folderKey = ['folders', 'user'];
+const emptyFolder = { conversations: [], nextCursor: null, hasMore: false };
+
+async function openFolderMenu(user: ReturnType<typeof userEvent.setup>, label = 'Change folder') {
+  await user.click(screen.getByRole('button', { name: 'Chat options' }));
+  await user.click(screen.getByRole('menuitem', { name: label }));
+}
+
+function openFolderWorkspace(client: QueryClient) {
+  client.setQueryData(folderKey, { folders: [folder, otherFolder] });
+  window.history.replaceState(null, '', folderPath);
+  render(<QueryClientProvider client={client}><ChatWorkspace /></QueryClientProvider>);
+  return screen.getByRole('textbox');
+}
+
+it('loads folders only on demand and carries the live draft through populated, empty and no-folder destinations', async () => {
+  const user = userEvent.setup();
+  const client = workspaceClient();
+  let finishUpload!: (response: Response) => void;
+  const request = vi.fn<typeof fetch>(async url => {
+    if (url === '/api/upload') return new Promise(resolve => { finishUpload = resolve; });
+    if (url === '/api/folders') return Response.json({ folders: [folder, otherFolder] });
+    if (url === folderListUrl) return Response.json({
+      ...emptyFolder, conversations: [{ id: chatId, title: 'Earlier notes', folder_id: folderId }],
+    });
+    return Response.json(emptyFolder);
+  });
+  vi.stubGlobal('fetch', request);
+  render(<QueryClientProvider client={client}><ChatWorkspace /></QueryClientProvider>);
+  const input = screen.getByRole('textbox') as HTMLTextAreaElement;
+  fireEvent.change(input, { target: { value: 'A long draft' } });
+  input.setSelectionRange(2, 6);
+  await user.click(screen.getByRole('button', { name: 'Chat options' }));
+  expect(request).not.toHaveBeenCalled();
+  await user.click(screen.getByRole('menuitem', { name: 'Add to folder' }));
+  // jsdom has no geometry for Radix's pointer path between the two menus.
+  fireEvent.click(await screen.findByRole('menuitem', { name: folder.name }));
+  expect(window.location.pathname).toBe(folderPath);
+  expect(await screen.findByRole('link', { name: 'Earlier notes' })).toHaveAttribute('href', `/chats/${chatId}`);
+  expect(screen.queryByText('All Folders')).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Temporary chat' })).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Folder options' })).toBeVisible();
+  await user.click(screen.getByRole('button', { name: 'Fast' }));
+  await user.click(screen.getByRole('menuitem', { name: /^Thinker/ }));
+  const file = new File(['notes'], 'notes.txt', { type: 'text/plain' });
+  fireEvent.paste(input, { clipboardData: { files: [file] } });
+  const preview = await screen.findByText(file.name);
+  await openFolderMenu(user);
+  fireEvent.click(screen.getByRole('menuitem', { name: otherFolder.name }));
+  await screen.findByText('You can also move existing chats here.');
+  expect(window.location.pathname).toBe(`/folders/${otherFolder.id}`);
+  expect(screen.queryByRole('button', { name: 'Temporary chat' })).not.toBeInTheDocument();
+  // The previous heading stays mounted during its exit animation.
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Folder options' })).toBeVisible());
+  expect(screen.getByText(file.name)).toBe(preview);
+  expect(screen.getByText('Uploading...')).toBeVisible();
+  finishUpload(Response.json({ files: [
+    { attachmentUrl: 'attachment://notes', originalName: file.name, mimeType: file.type },
+  ] }));
+  await waitFor(() => expect(screen.queryByText('Uploading...')).not.toBeInTheDocument());
+  await openFolderMenu(user);
+  fireEvent.click(screen.getByRole('menuitem', { name: 'No folder' }));
+  expect(window.location.pathname).toBe('/');
+  expect(screen.getByRole('button', { name: 'Temporary chat' })).toHaveAttribute('aria-pressed', 'false');
+  expect(screen.getByRole('textbox')).toBe(input);
+  await waitFor(() => expect(input).toHaveFocus());
+  expect(input).toHaveValue('A long draft');
+  expect([input.selectionStart, input.selectionEnd]).toEqual([2, 6]);
+  expect(screen.getByRole('button', { name: 'Thinker' })).toBeVisible();
+  expect(screen.getByText(file.name)).toBeInTheDocument();
+  expect(request.mock.calls.map(([url]) => url)).toEqual([
+    '/api/folders', folderListUrl, '/api/upload', `/api/conversations/list?folder_id=${otherFolder.id}&limit=20`,
+  ]);
+});
+
+it('creates in the selected folder after an optimistic send and keeps Back, the breadcrumb and the next draft independent', async () => {
+  const client = workspaceClient();
+  const user = userEvent.setup();
+  let finishCreate!: (response: Response) => void;
+  const request = vi.fn<typeof fetch>(async url => {
+    if (url === folderListUrl) return Response.json(emptyFolder);
+    if (url === '/api/conversations/create') return new Promise(resolve => { finishCreate = resolve; });
+    if (url === '/api/chat') return reply();
+    return Response.json({ messages: [] });
+  });
+  vi.stubGlobal('fetch', request);
+  const input = openFolderWorkspace(client);
+  await screen.findByText('You can also move existing chats here.');
+  await user.click(screen.getByRole('button', { name: 'Chat options' }));
+  await user.click(screen.getByRole('menuitem', { name: 'Study Mode' }));
+  await submitText(user, input, 'Explain my notes');
+  const bubble = screen.getByText('Explain my notes', { selector: 'p' });
+  expect(window.location.pathname).toBe(folderPath);
+  expect(screen.getByRole('link', { name: 'Back to Research' })).toHaveAttribute('href', folderPath);
+  await waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+  expect(JSON.parse(String(request.mock.calls[1][1]?.body))).toEqual({
+    title: 'Explain my notes', isTemporary: false, folderId,
+  });
+  fireEvent.change(input, { target: { value: 'Next draft' } });
+  finishCreate(Response.json({ id: chatId }));
+  await screen.findByText('Received');
+  expect(screen.getByText('Explain my notes', { selector: 'p' })).toBe(bubble);
+  expect(screen.getByRole('textbox')).toBe(input);
+  expect(input).toHaveFocus();
+  expect(input).toHaveValue('Next draft');
+  expect(window.location.pathname).toBe(`/chats/${chatId}`);
+  expect(screen.getByRole('link', { name: 'Back to Research' })).toHaveAttribute('href', folderPath);
+  expect(JSON.parse(String(request.mock.calls[2][1]?.body))).toMatchObject({ mode: 'study', id: chatId });
+  expect(client.getQueryData(['conversation', chatId])).toMatchObject({ folder_id: folderId });
+  window.history.back();
+  await waitFor(() => expect(window.location.pathname).toBe(folderPath));
+  expect(await screen.findByRole('heading', { name: 'Research' })).toBeVisible();
+  expect(screen.getByRole('textbox')).not.toBe(input);
+  expect(screen.getByRole('textbox')).toHaveValue('');
+});
+
+it('restores a rejected folder draft and its attachment without reuploading or silently sending elsewhere', async () => {
+  const client = workspaceClient();
+  const user = userEvent.setup();
+  const file = new File(['notes'], 'notes.txt', { type: 'text/plain' });
+  const request = vi.fn<typeof fetch>(async url => {
+    if (url === folderListUrl) return Response.json(emptyFolder);
+    if (url === '/api/folders') return Response.json({ folders: [otherFolder] });
+    if (url === '/api/upload') return Response.json({ files: [
+      { attachmentUrl: 'attachment://notes', originalName: file.name, mimeType: file.type },
+    ] });
+    if (url === '/api/chat') return reply();
+    if (url === '/api/conversations/create') return window.location.pathname === folderPath
+      ? Response.json({ code: 'FOLDER_UNAVAILABLE' }, { status: 404 })
+      : Response.json({ id: chatId });
+    return Response.json({ messages: [] });
+  });
+  vi.stubGlobal('fetch', request);
+  const input = openFolderWorkspace(client);
+  fireEvent.paste(input, { clipboardData: { files: [file] } });
+  await screen.findByText(file.name);
+  await waitFor(() => expect(screen.queryByText('Uploading...')).not.toBeInTheDocument());
+  await submitText(user, input, 'Review notes');
+  await screen.findByText('Folder unavailable');
+  expect(input).toHaveValue('Review notes');
+  expect(screen.getByText(file.name)).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Send message' })).toBeDisabled();
+  expect(request.mock.calls.some(([url]) => url === '/api/chat')).toBe(false);
+  await openFolderMenu(user);
+  fireEvent.click(screen.getByRole('menuitem', { name: 'No folder' }));
+  await user.click(screen.getByRole('button', { name: 'Send message' }));
+  await screen.findByText('Received');
+  expect(request.mock.calls.filter(([url]) => url === '/api/upload')).toHaveLength(1);
+  const send = request.mock.calls.find(([url]) => url === '/api/chat');
+  expect(JSON.parse(String(send?.[1]?.body)).messages).toMatchObject([
+    { parts: [{ text: 'Review notes' }, { url: 'attachment://notes' }] },
+  ]);
+});
+
+it('keeps late creation in its own folder after ordinary navigation resets the composer', async () => {
+  const client = workspaceClient();
+  let finishCreate!: (response: Response) => void;
+  const request = vi.fn<typeof fetch>(async url => {
+    if (url === '/api/conversations/create') return new Promise(resolve => { finishCreate = resolve; });
+    return Response.json(emptyFolder);
+  });
+  vi.stubGlobal('fetch', request);
+  const input = openFolderWorkspace(client);
+  await submitText(userEvent.setup(), input, 'Delayed draft');
+  await waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+  const nextPath = `/folders/${otherFolder.id}`;
+  window.history.pushState(null, '', nextPath);
+  act(() => { window.dispatchEvent(new PopStateEvent('popstate')); });
+  const otherInput = screen.getByRole('textbox');
+  expect(otherInput).not.toBe(input);
+  fireEvent.change(otherInput, { target: { value: 'Unrelated draft' } });
+  finishCreate(Response.json({ id: chatId }));
+  await waitFor(() => expect(useConversationStarterStore.getState().starters[chatId]).toBeDefined());
+  expect(window.location.pathname).toBe(nextPath);
+  expect(otherInput).toHaveValue('Unrelated draft');
+  expect(request.mock.calls.some(([url]) => url === '/api/chat')).toBe(false);
+});
+
+it('recovers a lost creation after folder deletion without overwriting or sending the next draft', async () => {
+  const user = userEvent.setup();
+  const client = workspaceClient();
+  const attempts: { key: string | null; folderId: string }[] = [];
+  const request = vi.fn<typeof fetch>(async (url, init) => {
+    if (url === folderListUrl) return Response.json(emptyFolder);
+    if (url === '/api/folders') return Response.json({ folders: [otherFolder] });
+    if (url === '/api/conversations/create') {
+      attempts.push({
+        key: new Headers(init?.headers).get('Idempotency-Key'),
+        folderId: JSON.parse(String(init?.body)).folderId,
+      });
+      if (attempts.length === 1) throw new TypeError('Failed to fetch');
+      if (attempts.length === 2) return Response.json({ code: 'FOLDER_UNAVAILABLE' }, { status: 404 });
+      return Response.json({ id: chatId });
+    }
+    if (url === '/api/chat') return reply();
+    return Response.json({ messages: [] });
+  });
+  vi.stubGlobal('fetch', request);
+  const input = openFolderWorkspace(client);
+  await submitText(user, input, 'Original message');
+  await screen.findByText('Retry');
+  fireEvent.change(input, { target: { value: 'Independent draft' } });
+  act(() => { client.setQueryData(folderKey, { folders: [otherFolder] }); });
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Send message' })).toBeDisabled());
+  await user.click(screen.getByText('Retry'));
+  await screen.findByText(/Folder unavailable.*Chat options/);
+  expect(screen.getByText('Retry')).toBeDisabled();
+  expect(input).toHaveValue('Independent draft');
+  expect(request.mock.calls.some(([url]) => url === '/api/chat')).toBe(false);
+
+  await openFolderMenu(user);
+  fireEvent.click(screen.getByRole('menuitem', { name: otherFolder.name }));
+  await user.click(screen.getByText('Retry'));
+  await screen.findByText('Received');
+  expect(screen.getByRole('textbox')).toBe(input);
+  expect(input).toHaveValue('Independent draft');
+  expect(attempts.map(attempt => attempt.folderId)).toEqual([folderId, folderId, otherFolder.id]);
+  expect(attempts[0].key).toBeTruthy();
+  expect(attempts[1].key).toBe(attempts[0].key);
+  expect(attempts[2].key).not.toBe(attempts[0].key);
+  const sends = request.mock.calls.filter(([url]) => url === '/api/chat');
+  expect(sends).toHaveLength(1);
+  expect(JSON.parse(String(sends[0][1]?.body)).messages).toMatchObject([{ parts: [{ text: 'Original message' }] }]);
+});
+
+it('creates a folder from Chat options without creating a chat, losing the draft or dropping Study mode', async () => {
+  const user = userEvent.setup();
+  const client = workspaceClient();
+  let created = false;
+  const request = vi.fn<typeof fetch>(async (url, init) => {
+    if (url === folderListUrl) return Response.json(emptyFolder);
+    if (url === '/api/folders' && init?.method === 'POST') {
+      created = true;
+      return Response.json({ folder }, { status: 201 });
+    }
+    return Response.json({ folders: created ? [folder] : [] });
+  });
+  vi.stubGlobal('fetch', request);
+  render(<QueryClientProvider client={client}><ChatWorkspace /></QueryClientProvider>);
+  const input = screen.getByRole('textbox');
+  fireEvent.change(input, { target: { value: 'New project' } });
+  await user.click(screen.getByRole('button', { name: 'Chat options' }));
+  await user.click(screen.getByRole('menuitem', { name: 'Study Mode' }));
+  await openFolderMenu(user, 'Add to folder');
+  fireEvent.click(screen.getByRole('menuitem', { name: 'New folder' }));
+  const dialog = await screen.findByRole('dialog');
+  await user.type(within(dialog).getByRole('textbox'), folder.name);
+  await user.click(within(dialog).getByRole('button', { name: 'Select Blue color' }));
+  await user.click(within(dialog).getByRole('button', { name: 'Create' }));
+  await screen.findByText('You can also move existing chats here.');
+  expect(window.location.pathname).toBe(folderPath);
+  expect(screen.getByRole('textbox')).toBe(input);
+  expect(input).toHaveValue('New project');
+  expect(screen.getByRole('button', { name: 'Turn off Study Mode' })).toBeVisible();
+  const writes = request.mock.calls.filter(([, init]) => init?.method === 'POST');
+  expect(writes).toHaveLength(1);
+  expect(JSON.parse(String(writes[0][1]?.body))).toEqual({ name: folder.name, color: folder.color });
+});
+
+it.each([
+  { state: 'empty', folders: [] },
+  { state: 'populated', folders: [otherFolder] },
+])('preserves the draft and refreshes the $state cache when creation returns a null folder', async ({ folders }) => {
+  const user = userEvent.setup();
+  const client = workspaceClient();
+  client.setQueryData(folderKey, { folders });
+  const limitKey = ['folderLimit', 'user'];
+  client.setQueryData(limitKey, { count: folders.length, limit: 2, canCreate: true });
+  const refreshedLimit = { count: folders.length + 1, limit: 2, canCreate: folders.length === 0 };
+  let finishList!: (response: Response) => void;
+  const request = vi.fn<typeof fetch>(async (url, init) => {
+    if (init?.method === 'POST') return Response.json({ folder: null }, { status: 201 });
+    if (url === '/api/folders/folder-limit') return Response.json(refreshedLimit);
+    if (url === '/api/folders') return new Promise(resolve => { finishList = resolve; });
+    throw new Error(`Unexpected request: ${url}`);
+  });
+  vi.stubGlobal('fetch', request);
+  render(<QueryClientProvider client={client}><ChatWorkspace /></QueryClientProvider>);
+  const input = screen.getByRole('textbox');
+  fireEvent.change(input, { target: { value: 'Keep this draft' } });
+  await openFolderMenu(user, 'Add to folder');
+  fireEvent.click(screen.getByRole('menuitem', { name: 'New folder' }));
+  const dialog = await screen.findByRole('dialog');
+  await user.type(within(dialog).getByRole('textbox'), folder.name);
+  await user.click(within(dialog).getByRole('button', { name: 'Create' }));
+
+  expect(await within(dialog).findByText(/check your folders before trying again/i)).toBeVisible();
+  expect(within(dialog).getByRole('textbox')).toHaveValue(folder.name);
+  expect(client.getQueryData(folderKey)).toEqual({ folders });
+  expect(window.location.pathname).toBe('/');
+  finishList(Response.json({ folders: [...folders, folder] }));
+  await waitFor(() => expect(client.getQueryData(folderKey)).toEqual({ folders: [...folders, folder] }));
+  expect(client.getQueryData(limitKey)).toEqual(refreshedLimit);
+  await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+  expect(screen.getByRole('textbox')).toBe(input);
+  expect(input).toHaveValue('Keep this draft');
+  await openFolderMenu(user, 'Add to folder');
+  expect(screen.getByRole('menuitem', { name: folder.name })).toBeVisible();
+  expect(request.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(1);
+});
+
+it('locks folder selection during an ambiguous creation and retries with the same key and destination', async () => {
+  const client = workspaceClient();
+  const user = userEvent.setup();
+  const request = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json(emptyFolder))
+    .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    .mockResolvedValueOnce(Response.json({ id: chatId }))
+    .mockResolvedValueOnce(reply())
+    .mockResolvedValueOnce(Response.json({ messages: [] }));
+  vi.stubGlobal('fetch', request);
+  const input = openFolderWorkspace(client);
+  await submitText(user, input, 'Retry this');
+  await screen.findByText('Retry');
+  await user.click(screen.getByRole('button', { name: 'Chat options' }));
+  expect(screen.queryByRole('menuitem', { name: /folder/i })).not.toBeInTheDocument();
+  await user.keyboard('{Escape}');
+  await user.click(screen.getByText('Retry'));
+  await screen.findByText('Received');
+  const creates = request.mock.calls.filter(([url]) => url === '/api/conversations/create');
+  expect(creates).toHaveLength(2);
+  expect(creates[0][1]?.body).toBe(creates[1][1]?.body);
+  expect(JSON.parse(String(creates[0][1]?.body))).toMatchObject({ folderId, isTemporary: false });
+  expect(new Set(creates.map(([, init]) => new Headers(init?.headers).get('Idempotency-Key'))).size).toBe(1);
+});
+
+it('offers folder selection only after explicitly leaving temporary mode', async () => {
+  const user = userEvent.setup();
+  const client = workspaceClient();
+  const request = vi.fn<typeof fetch>();
+  vi.stubGlobal('fetch', request);
+  window.history.replaceState(null, '', '/chats/temporary');
+  render(<QueryClientProvider client={client}><ChatWorkspace /></QueryClientProvider>);
+  const input = screen.getByRole('textbox');
+  fireEvent.change(input, { target: { value: 'Private draft' } });
+  await user.click(screen.getByRole('button', { name: 'Chat options' }));
+  expect(screen.getByRole('menuitem', { name: 'Study Mode' })).toBeVisible();
+  expect(screen.queryByRole('menuitem', { name: /folder/i })).not.toBeInTheDocument();
+  await user.keyboard('{Escape}');
+  await user.click(screen.getByRole('button', { name: 'Temporary chat' }));
+  expect(window.location.pathname).toBe('/');
+  expect(screen.getByRole('textbox')).toBe(input);
+  expect(input).toHaveValue('Private draft');
+  await user.click(screen.getByRole('button', { name: 'Chat options' }));
+  expect(screen.getByRole('menuitem', { name: 'Add to folder' })).toBeVisible();
+  expect(request).not.toHaveBeenCalled();
+});
+
+it('does not open a chat workspace for a temporary folder URL', () => {
+  const request = vi.fn<typeof fetch>();
+  vi.stubGlobal('fetch', request);
+  window.history.replaceState(null, '', `${folderPath}/temporary`);
+  render(<QueryClientProvider client={workspaceClient()}><ChatWorkspace /></QueryClientProvider>);
+  expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
+  expect(request).not.toHaveBeenCalled();
+});
+
+it('opens Edit Folder from the icon or name and returns focus to the heading button', async () => {
+  const user = userEvent.setup();
+  const request = vi.fn<typeof fetch>(async () => Response.json(emptyFolder));
+  vi.stubGlobal('fetch', request);
+  const input = openFolderWorkspace(workspaceClient());
+  fireEvent.change(input, { target: { value: 'Unsent notes' } });
+  const heading = screen.getByRole('heading', { name: folder.name });
+  const edit = within(heading).getByRole('button', { name: `Edit folder: ${folder.name}` });
+  for (const target of [edit.querySelector('svg')!, within(edit).getByText(folder.name)]) {
+    await user.click(target);
+    const dialog = await screen.findByRole('dialog', { name: 'Edit Folder' });
+    expect(within(dialog).getByRole('textbox')).toHaveValue(folder.name);
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(edit).toHaveFocus());
+  }
+  expect(screen.getByRole('textbox')).toBe(input);
+  expect(input).toHaveValue('Unsent notes');
+  expect(request.mock.calls.map(([url]) => url)).toEqual([folderListUrl]);
+});
+
+it('edits the folder name and color from Folder options while preserving the draft', async () => {
+  const user = userEvent.setup();
+  const client = workspaceClient();
+  const updated = { ...folder, name: 'Physics', color: '#22c55e' };
+  const request = vi.fn<typeof fetch>(async (url, init) => {
+    if (url === folderListUrl) return Response.json(emptyFolder);
+    if (init?.method === 'PATCH') return Response.json({ folder: updated });
+    return Response.json({ folders: [updated, otherFolder] });
+  });
+  vi.stubGlobal('fetch', request);
+  const input = openFolderWorkspace(client);
+  fireEvent.change(input, { target: { value: 'Work in progress' } });
+  await user.click(screen.getByRole('button', { name: 'Folder options' }));
+  await user.click(screen.getByRole('menuitem', { name: 'Edit' }));
+  const dialog = await screen.findByRole('dialog');
+  const name = within(dialog).getByRole('textbox');
+  expect(name).toHaveValue(folder.name);
+  await user.clear(name);
+  await user.type(name, updated.name);
+  await user.click(within(dialog).getByRole('button', { name: 'Select Green color' }));
+  await user.click(within(dialog).getByRole('button', { name: 'Save' }));
+  expect(await screen.findByRole('heading', { name: updated.name })).toBeVisible();
+  expect(request).toHaveBeenCalledWith(`/api/folders/${folderId}`, expect.objectContaining({
+    method: 'PATCH', body: JSON.stringify({ name: updated.name, color: updated.color }),
+  }));
+  expect(window.location.pathname).toBe(folderPath);
+  expect(screen.getByRole('textbox')).toBe(input);
+  expect(input).toHaveValue('Work in progress');
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Folder options' })).toHaveFocus());
+});
+
+it('confirms folder deletion, allows retry on failure and keeps the unsent draft outside the deleted folder', async () => {
+  const user = userEvent.setup();
+  const client = workspaceClient();
+  const remove = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(new Response(null, { status: 500 }))
+    .mockResolvedValueOnce(Response.json({ deletedConversationIds: [chatId] }));
+  const request = vi.fn<typeof fetch>(async (url, init) => {
+    if (init?.method === 'DELETE') return remove(url, init);
+    if (url === folderListUrl) return Response.json({
+      ...emptyFolder, conversations: [{ id: chatId, title: 'Earlier notes', folder_id: folderId }],
+    });
+    return Response.json({ folders: [otherFolder] });
+  });
+  vi.stubGlobal('fetch', request);
+  const input = openFolderWorkspace(client);
+  await screen.findByRole('link', { name: 'Earlier notes' });
+  fireEvent.change(input, { target: { value: 'Keep this draft' } });
+  const confirmDeletion = async () => {
+    await user.click(screen.getByRole('button', { name: 'Folder options' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Delete' }));
+    return screen.findByRole('dialog', { name: /Delete.*Research/ });
+  };
+  const confirmation = await confirmDeletion();
+  expect(confirmation).toHaveTextContent('all chats inside it');
+  expect(within(confirmation).getByRole('button', { name: 'Cancel' })).toHaveFocus();
+  await user.keyboard('{Escape}');
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Folder options' })).toHaveFocus());
+  expect(remove).not.toHaveBeenCalled();
+  const dialog = await confirmDeletion();
+  const button = within(dialog).getByRole('button', { name: 'Delete' });
+  await user.click(button);
+  expect(await within(dialog).findByRole('alert')).toHaveTextContent('Failed to delete folder');
+  expect(window.location.pathname).toBe(folderPath);
+  await user.click(button);
+  await waitFor(() => expect(window.location.pathname).toBe('/'));
+  expect(remove).toHaveBeenCalledTimes(2);
+  expect(remove).toHaveBeenCalledWith(`/api/folders/${folderId}`, { method: 'DELETE' });
+  expect(screen.getByRole('textbox')).toBe(input);
+  expect(input).toHaveValue('Keep this draft');
+  expect(screen.getByRole('button', { name: 'Temporary chat' })).toHaveAttribute('aria-pressed', 'false');
+  expect(request.mock.calls.some(([url]) => url === '/api/conversations/create')).toBe(false);
+});
+
+it('does not clear another folder destination when a deletion completes after navigation', async () => {
+  const client = workspaceClient();
+  const user = userEvent.setup();
+  let finishDelete!: (response: Response) => void;
+  const request = vi.fn<typeof fetch>(async (url, init) => {
+    if (init?.method === 'DELETE') return new Promise(resolve => { finishDelete = resolve; });
+    if (url === '/api/folders') return Response.json({ folders: [otherFolder] });
+    return Response.json(emptyFolder);
+  });
+  vi.stubGlobal('fetch', request);
+  openFolderWorkspace(client);
+  await user.click(screen.getByRole('button', { name: 'Folder options' }));
+  await user.click(screen.getByRole('menuitem', { name: 'Delete' }));
+  await user.click(screen.getByRole('button', { name: 'Delete' }));
+  expect(screen.getByRole('button', { name: 'Deleting…' })).toBeDisabled();
+  const nextPath = `/folders/${otherFolder.id}`;
+  window.history.pushState(null, '', nextPath);
+  act(() => { window.dispatchEvent(new PopStateEvent('popstate')); });
+  const nextInput = screen.getByRole('textbox');
+  fireEvent.change(nextInput, { target: { value: 'Other draft' } });
+  finishDelete(Response.json({ deletedConversationIds: [] }));
+  await waitFor(() => expect(client.getQueryData(folderKey)).toEqual({ folders: [otherFolder] }));
+  expect(window.location.pathname).toBe(nextPath);
+  expect(screen.getByRole('textbox')).toBe(nextInput);
+  expect(nextInput).toHaveValue('Other draft');
+});
+
 const historyKey = ['conversationMessages', 'user', chatId];
 function history(answer: string) {
   return {
@@ -359,7 +843,7 @@ it('preserves the draft, upload and selections when switching modes, then sends 
   fireEvent.change(input, { target: { value: 'Explain my notes' } });
   await user.click(screen.getByRole('button', { name: 'Fast' }));
   await user.click(screen.getByRole('menuitem', { name: /^Thinker/ }));
-  await user.click(screen.getByRole('button', { name: 'Chat mode' }));
+  await user.click(screen.getByRole('button', { name: 'Chat options' }));
   await user.click(screen.getByRole('menuitem', { name: 'Study Mode' }));
   await user.click(input);
   fireEvent.paste(input, { clipboardData: { files: [file] } });
@@ -509,7 +993,7 @@ it.each(['/', '/chats/temporary'])('shows the turn immediately and preserves the
   });
   await user.click(screen.getByRole('button', { name: 'Fast' }));
   await user.click(screen.getByRole('menuitem', { name: /^Thinker/ }));
-  await user.click(screen.getByRole('button', { name: 'Chat mode' }));
+  await user.click(screen.getByRole('button', { name: 'Chat options' }));
   await user.click(screen.getByRole('menuitem', { name: 'Study Mode' }));
   const file = new File(['notes'], 'followup.txt', { type: 'text/plain' });
   fireEvent.change(input, { target: { value: 'Second question' } });

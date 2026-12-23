@@ -4,9 +4,9 @@ import { toast } from 'sonner';
 import { v4 as uuidv4 } from 'uuid';
 import { useConversationStarterStore, type ConversationStarter } from '@/stores/message-store';
 import { titleFromUserMessage } from '@/lib/chat-history/title';
-import { getActiveChatId, TEMPORARY_PATH } from './use-active-chat-id';
+import { getActiveChatId, getActiveFolderId, TEMPORARY_PATH } from './use-active-chat-id';
 import { fetchConversation, type ConversationData } from './use-conversation';
-import { createConversation } from './use-conversations';
+import { createConversation, FolderUnavailableError } from './use-conversations';
 
 type SessionOrigin = 'fresh' | 'existing';
 export type SaveStatus = 'idle' | 'saving' | 'failed' | 'unknown' | 'already-saved';
@@ -43,6 +43,7 @@ async function saveTemporaryChatAndVerify({ chatId, previousSaveUnconfirmed }: {
 // Creation and saving can finish after the user leaves the session.
 type ChatSessionLifecycle = {
   historyEntryId: string;
+  startPath: string;
   startedAsTemporary: boolean;
   chatId?: string;
   creationRequest?: Promise<string>;
@@ -66,21 +67,27 @@ function cleanupAbandonedTemporaryChat(session: ChatSessionLifecycle) {
 
 function ownsCurrentHistoryEntry(session: ChatSessionLifecycle) {
   return !session.exitCleanupMethod &&
-    window.location.pathname === (session.startedAsTemporary ? TEMPORARY_PATH : '/') &&
+    window.location.pathname === session.startPath &&
     window.history.state?.lumyChatHistoryEntryId === session.historyEntryId;
+}
+
+function regularDraftPath(folderId: string | null) {
+  return folderId ? `/folders/${folderId}` : '/';
 }
 
 export interface ChatRoute {
   pathname: string;
   replaceRoute: (pathname: string, historyEntryId?: string) => void;
+  pushRoute: (pathname: string) => void;
 }
 
-export function useChatLifecycle({ pathname, replaceRoute }: ChatRoute) {
+export function useChatLifecycle({ pathname, replaceRoute, pushRoute }: ChatRoute) {
   const queryClient = useQueryClient();
   const [chatId, setChatId] = useState(() => getActiveChatId(pathname));
   // Creating or saving a conversation changes its URL but keeps the same origin.
   const [origin] = useState<SessionOrigin>(() => chatId ? 'existing' : 'fresh');
   const [sessionId] = useState(() => uuidv4());
+  const creationKey = useRef(sessionId);
   // Undefined until submission; a file-only first message has a null title.
   // Keep private titles out of the shared metadata cache until promotion.
   const [creationTitle, setCreationTitle] = useState<string | null>();
@@ -88,6 +95,18 @@ export function useChatLifecycle({ pathname, replaceRoute }: ChatRoute) {
   const sessionLifecycleRef = useRef<ChatSessionLifecycle | null>(null);
   const isMountedRef = useRef(false);
   const isTemporary = pathname === TEMPORARY_PATH;
+  const draftFolderId = getActiveFolderId(pathname);
+
+  const changeDraftPath = (nextPath: string) => {
+    if (!isMountedRef.current || sessionLifecycleRef.current || chatId || window.location.pathname !== pathname) return;
+    if (nextPath !== pathname) replaceRoute(nextPath);
+  };
+
+  const refreshConversationList = (folderId?: string | null) => {
+    void queryClient.invalidateQueries({
+      queryKey: folderId ? ['conversations', 'folder', folderId] : ['conversations', 'regular'],
+    });
+  };
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -111,15 +130,17 @@ export function useChatLifecycle({ pathname, replaceRoute }: ChatRoute) {
   const createConversationForSession = async (session: ChatSessionLifecycle, firstTurn: ConversationStarter) => {
     const submittedTitle = titleFromUserMessage(firstTurn.message.parts);
     setCreationTitle(submittedTitle);
-    const { id, title } = await createConversation(sessionId, submittedTitle, session.startedAsTemporary);
+    const folderId = getActiveFolderId(session.startPath);
+    const { id, title } = await createConversation(creationKey.current, submittedTitle, session.startedAsTemporary, folderId);
     session.chatId = id;
     const isSessionStillActive = ownsCurrentHistoryEntry(session);
     if (!session.startedAsTemporary) {
       if (!isSessionStillActive) useConversationStarterStore.getState().setConversationStarter(id, firstTurn);
       queryClient.setQueryData<ConversationData>(['conversation', id], {
         title, is_temporary: false, pinned_at: null, archived_at: null,
+        ...(folderId && { folder_id: folderId }),
       });
-      void queryClient.invalidateQueries({ queryKey: ['conversations', 'regular'] });
+      refreshConversationList(folderId);
     }
     if (!isSessionStillActive) {
       session.exitCleanupMethod ??= 'fetch';
@@ -128,27 +149,45 @@ export function useChatLifecycle({ pathname, replaceRoute }: ChatRoute) {
     }
     setCreationTitle(session.startedAsTemporary ? title : undefined);
     setChatId(id);
-    if (!session.startedAsTemporary) replaceRoute(`/chats/${id}`);
+    if (!session.startedAsTemporary) {
+      if (folderId) pushRoute(`/chats/${id}`);
+      else replaceRoute(`/chats/${id}`);
+    }
     return id;
   };
 
   // Called by the SDK transport, after the user message is already visible.
   // Keep the creation identity across failed requests, even if the response
   // was lost after the server committed the insert.
-  const ensureConversation = async (firstTurn: ConversationStarter, isTemporaryTurn: boolean) => {
+  const ensureConversation = async (firstTurn: ConversationStarter, isTemporaryTurn: boolean, folderId: string | null = null) => {
     if (!isMountedRef.current) throw new DOMException('Chat closed', 'AbortError');
     if (chatId) return chatId;
     if (!sessionLifecycleRef.current) {
-      const path = isTemporaryTurn ? TEMPORARY_PATH : '/';
-      if (window.location.pathname !== path) throw new DOMException('Chat closed', 'AbortError');
+      const path = window.location.pathname;
+      const expectedPath = isTemporaryTurn ? TEMPORARY_PATH : regularDraftPath(folderId);
+      if (path.toLowerCase() !== expectedPath) {
+        throw new DOMException('Chat closed', 'AbortError');
+      }
       const historyEntryId = uuidv4();
-      sessionLifecycleRef.current = { historyEntryId, startedAsTemporary: isTemporaryTurn };
+      sessionLifecycleRef.current = { historyEntryId, startPath: path, startedAsTemporary: isTemporaryTurn };
       replaceRoute(path, historyEntryId);
     }
     const session = sessionLifecycleRef.current;
     if (session.chatId) return session.chatId;
     if (!ownsCurrentHistoryEntry(session)) throw new DOMException('Chat closed', 'AbortError');
-    session.creationRequest ??= createConversationForSession(session, firstTurn).finally(() => {
+    session.creationRequest ??= createConversationForSession(session, firstTurn).catch(error => {
+      // Only a definitive rejection before creation can release the destination.
+      if (error instanceof FolderUnavailableError) {
+        if (!ownsCurrentHistoryEntry(session)) throw new DOMException('Chat closed', 'AbortError');
+        sessionLifecycleRef.current = null;
+        // A lost response followed by folder deletion can leave the old key
+        // occupied by a soft-deleted row. A new destination starts a new insert.
+        creationKey.current = uuidv4();
+        setCreationTitle(undefined);
+        void queryClient.invalidateQueries({ queryKey: ['folders'] });
+      }
+      throw error;
+    }).finally(() => {
       session.creationRequest = undefined;
     });
     return session.creationRequest;
@@ -173,7 +212,7 @@ export function useChatLifecycle({ pathname, replaceRoute }: ChatRoute) {
     if (!session || !ownsCurrentHistoryEntry(session)) return;
     session.isSavedToHistory = true;
     setHasSaveConflict(true);
-    void queryClient.invalidateQueries({ queryKey: ['conversations', 'regular'] });
+    refreshConversationList();
   };
 
   // Only a confirmed save in the originating session can authorize a follow-up action.
@@ -193,7 +232,7 @@ export function useChatLifecycle({ pathname, replaceRoute }: ChatRoute) {
       return false;
     }
     queryClient.setQueryData(['conversation', session.chatId], conversation);
-    void queryClient.invalidateQueries({ queryKey: ['conversations', 'regular'] });
+    refreshConversationList();
     // A concurrent CHAT_ALREADY_SAVED marks this session saved but leaves an
     // unpersisted private turn in its tree. Only a fresh history load is safe.
     if (session.isSavedToHistory) return false;
@@ -209,6 +248,9 @@ export function useChatLifecycle({ pathname, replaceRoute }: ChatRoute) {
     origin,
     sessionId,
     chatId,
+    draftFolderId,
+    changeDraftFolder: (folderId: string | null) => changeDraftPath(regularDraftPath(folderId)),
+    toggleTemporary: () => changeDraftPath(isTemporary ? '/' : TEMPORARY_PATH),
     creationTitle,
     isTemporary,
     ensureConversation,

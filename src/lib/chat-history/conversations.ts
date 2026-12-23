@@ -110,13 +110,12 @@ export async function listConversationsWithFilters(
   } else if (view === 'archived') {
     query = query.not('archived_at', 'is', null).order('archived_at', { ascending: false });
   } else {
-    // Regular: exclude archived and pinned conversations
+    // Pinning a folder chat adds a shortcut without removing it from its folder.
     query = query
       .is('archived_at', null)
-      .is('pinned_at', null)
       .order('updated_at', { ascending: false });
     if (!folderId) {
-      query = query.is('folder_id', null);
+      query = query.is('folder_id', null).is('pinned_at', null);
     }
   }
 

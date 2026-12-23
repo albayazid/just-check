@@ -519,6 +519,7 @@ describe('Temporary chat', () => {
     const client = new QueryClient();
     const { result } = renderHook(() => useChatLifecycle({
       pathname: '/chats/temporary',
+      pushRoute: vi.fn(),
       replaceRoute: (path, historyEntryId) => window.history.replaceState({ lumyChatHistoryEntryId: historyEntryId }, '', path),
     }), {
       wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,

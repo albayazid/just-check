@@ -12,6 +12,7 @@ import { useState, useRef, useEffect, useCallback, useLayoutEffect, useSyncExter
 import { useStore } from "zustand";
 import { motion, AnimatePresence } from "framer-motion";
 import Link from "next/link";
+import dynamic from "next/dynamic";
 import { toast } from "sonner";
 import { useVoiceInput } from "@/hooks/use-voice-input";
 import { useIsMobile } from "@/hooks/use-mobile";
@@ -21,6 +22,7 @@ import { isWebSpeechRecognitionSupported } from "@/lib/input-speech-recognition/
 import { useInputModality } from "@/hooks/use-input-modality";
 import type { ChatAttachment } from "@/stores/message-store";
 import { createChatDraft, type AttachedFile } from "@/stores/chat-draft";
+import { DraftFolderMenu, type DraftDestination } from './chat/draft-folder-menu';
 import VoiceVisualizer from "./voice-visualizer";
 import {
   Plus,
@@ -64,6 +66,7 @@ import {
 // The MAX_FILES constant is hardcoded rn. Different use cases or user tiers may require different limits.
 // TODO || P8: Suggestion: Consider making this configurable via props or environment
 const MAX_FILES = 5;
+const FolderEditor = dynamic(() => import('./chat/folder-editor'));
 
 // Speech support is fixed for this browser, but unknown during server rendering.
 const subscribeToVoiceSupport = () => () => {};
@@ -90,6 +93,9 @@ interface ChatInputProps extends Omit<React.HTMLAttributes<HTMLDivElement>, 'onS
   selectedModeId?: string | null;
   /** Called when the user changes the chat mode (null = Default/off). */
   onModeChange?: (modeId: string | null) => void;
+  destination?: DraftDestination;
+  draftStore?: ReturnType<typeof createChatDraft>;
+  sendDisabled?: boolean;
   maxInputCharacterLength?: number;
   /** The user's plan ID. `undefined` while loading. */
   planId?: string | undefined;
@@ -220,6 +226,9 @@ export function ChatInput({
   onUIModelChange,
   selectedModeId = null,
   onModeChange,
+  destination,
+  draftStore,
+  sendDisabled = false,
   maxInputCharacterLength,
   planId,
   hasAllowance,
@@ -233,7 +242,10 @@ export function ChatInput({
   conversationId,
   ...props
 }: ChatInputProps) {
-  const [draft] = useState(() => createChatDraft(initialValue));
+  const [draft] = useState(() => draftStore ?? createChatDraft(initialValue));
+  const [creatingFolder, setCreatingFolder] = useState(false);
+  const focusAfterSelection = useRef(false);
+  const [openedInFolder] = useState(!!destination?.folderId);
   const { inputValue, attachedFiles } = useStore(draft);
   const [isRecording, setIsRecording] = useState(false);
   const [showAttachments, setShowAttachments] = useState(false);
@@ -284,14 +296,11 @@ export function ChatInput({
     }
   }, [inputValue, isRecording]);
 
-  // #region This codeblock is responsible for auto focus on load. If you want to remove auto focus, just delete this block.
-  // Auto-focus on the textarea when the component mounts
   useEffect(() => {
-    if (textareaRef.current) {
-      textareaRef.current.focus();
-    }
-  }, []);
-  // #endregion
+    // Let people browse the folder on a phone without raising the keyboard.
+    if (openedInFolder && window.matchMedia('(max-width: 767px), (pointer: coarse)').matches) return;
+    textareaRef.current?.focus();
+  }, [openedInFolder]);
 
   const keptAttachmentsCount = keptAttachments.length;
 
@@ -344,7 +353,7 @@ export function ChatInput({
       ? `${attachedFiles.length}/${MAX_FILES} files attached`
       : null;
   const hasContent = inputValue.trim().length > 0;
-  const canSubmit = hasContent && !isLoading && !isAiGenerating && !isLoadingAllowance && !isOverLimit && !hasUploadsInProgress && !hasFailedUploads && hasAllowance;
+  const canSubmit = !sendDisabled && hasContent && !isLoading && !isAiGenerating && !isLoadingAllowance && !isOverLimit && !hasUploadsInProgress && !hasFailedUploads && hasAllowance;
 
   const showFileUploadBlockedToast = useCallback(() => {
     toast.warning('File upload unavailable', {
@@ -544,7 +553,7 @@ export function ChatInput({
   };
 
   const handleSubmit = useCallback(async () => {
-    if (!hasContent || isLoading || isAiGenerating || isLoadingAllowance || !hasAllowance || isOverLimit) return;
+    if (sendDisabled || !hasContent || isLoading || isAiGenerating || isLoadingAllowance || !hasAllowance || isOverLimit) return;
 
     if (hasUploadsInProgress) {
       setUploadError('Please wait for all files to finish uploading.');
@@ -578,7 +587,7 @@ export function ChatInput({
       setUploadError(error instanceof Error ? error.message : 'Submit failed');
       // Don't cleanup on error - keep attachments for retry
     }
-  }, [draft, inputValue, isLoading, isAiGenerating, isLoadingAllowance, hasAllowance, isOverLimit, onSubmit, attachedFiles, hasContent, hasUploadsInProgress, hasFailedUploads, keptAttachments, existingAttachments, onCancel]);
+  }, [draft, inputValue, isLoading, isAiGenerating, isLoadingAllowance, hasAllowance, isOverLimit, onSubmit, attachedFiles, hasContent, hasUploadsInProgress, hasFailedUploads, keptAttachments, existingAttachments, onCancel, sendDisabled]);
 
   const inputModality = useInputModality()
 
@@ -1091,14 +1100,13 @@ export function ChatInput({
 
                 {showModeToggle && (
                   <>
-                    {/* Mode settings — opens a dropdown of available modes */}
                     <DropdownMenu modal={false}>
                       <DropdownMenuTrigger asChild>
                         <Button
                           size="sm"
                           variant="ghost"
                           className="rounded-xl transition-all duration-200 h-9 w-9 p-0 text-muted-foreground hover:text-foreground hover:bg-muted/80"
-                          aria-label="Chat mode"
+                          aria-label="Chat options"
                         >
                           <Settings2 className="size-5" />
                         </Button>
@@ -1106,6 +1114,12 @@ export function ChatInput({
                       <DropdownMenuContent
                         align="start"
                         className="w-56 bg-card/95 backdrop-blur-lg border-border text-foreground"
+                        onCloseAutoFocus={event => {
+                          if (!focusAfterSelection.current) return;
+                          focusAfterSelection.current = false;
+                          event.preventDefault();
+                          textareaRef.current?.focus({ preventScroll: true });
+                        }}
                       >
                         {MODES.map((mode) => {
                           const Icon = MODE_ICONS[mode.id] ?? Sparkles;
@@ -1113,7 +1127,7 @@ export function ChatInput({
                           return (
                             <DropdownMenuItem
                               key={mode.id}
-                              onClick={() => onModeChange?.(mode.id)}
+                              onSelect={() => onModeChange?.(isActive ? null : mode.id)}
                               className={cn(
                                 "flex items-center gap-2 cursor-pointer focus:bg-muted/50",
                                 isActive && "bg-primary/10"
@@ -1127,8 +1141,27 @@ export function ChatInput({
                             </DropdownMenuItem>
                           );
                         })}
+                        {destination && (
+                          <DraftFolderMenu
+                            folderId={destination.folderId}
+                            onChange={id => {
+                              focusAfterSelection.current = true;
+                              destination.onChange(id);
+                            }}
+                            onCreate={() => setCreatingFolder(true)}
+                          />
+                        )}
                       </DropdownMenuContent>
                     </DropdownMenu>
+                    {creatingFolder && destination && (
+                      <FolderEditor
+                        onCreated={destination.onChange}
+                        onClose={() => {
+                          setCreatingFolder(false);
+                          textareaRef.current?.focus({ preventScroll: true });
+                        }}
+                      />
+                    )}
 
                     {/* Active mode badge — click anywhere to clear back to Default.
                         On PC the cap icon swaps to an X on hover; on touch an X sits at the right. */}

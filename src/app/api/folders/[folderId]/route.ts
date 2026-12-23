@@ -113,9 +113,9 @@ export async function DELETE(
 
     const { folderId } = paramsSchema.parse(await params);
 
-    await deleteFolder(folderId, clerkUserId);
+    const deletedConversationIds = await deleteFolder(folderId, clerkUserId);
 
-    return NextResponse.json({ success: true });
+    return NextResponse.json({ success: true, deletedConversationIds });
   } catch (error) {
     if (error instanceof z.ZodError) {
       return NextResponse.json(

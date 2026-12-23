@@ -1,8 +1,10 @@
-import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { skipToken, useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRouter, usePathname } from 'next/navigation';
-import type { InfiniteData, QueryClient } from '@tanstack/react-query';
+import { useAuth } from '@clerk/nextjs';
+import type { InfiniteData } from '@tanstack/react-query';
 import type { ListConversationsResult, StoredConversation } from '@/lib/chat-history';
-import { removeCachedHistory } from '@/lib/conversation-history/conversation-cache';
+import { removeCachedConversations, removeCachedHistory } from '@/lib/conversation-history/conversation-cache';
+import { parseChatErrorBody } from '@/lib/chat-error';
 import type { ConversationData } from './use-conversation';
 
 // ============================================================================
@@ -80,24 +82,25 @@ export function useArchivedConversations() {
 
 async function fetchConversationsInFolder(
   folderId: string,
-  { pageParam }: { pageParam: string | null }
+  { pageParam, signal }: { pageParam: string | null; signal: AbortSignal }
 ): Promise<ListConversationsResult> {
   const url = pageParam
     ? `/api/conversations/list?folder_id=${folderId}&limit=20&cursor=${encodeURIComponent(pageParam)}`
     : `/api/conversations/list?folder_id=${folderId}&limit=20`;
 
-  const response = await fetch(url);
+  const response = await fetch(url, { signal });
   if (!response.ok) throw new Error('Failed to fetch folder conversations');
   return response.json();
 }
 
-export function useConversationsInFolder(folderId: string) {
+export function useConversationsInFolder(folderId: string | null) {
+  const { userId } = useAuth();
   return useInfiniteQuery({
-    queryKey: ['conversations', 'folder', folderId],
-    queryFn: (context) => fetchConversationsInFolder(folderId, context),
+    queryKey: ['conversations', 'folder', folderId, userId],
+    queryFn: folderId ? (context) => fetchConversationsInFolder(folderId, context) : skipToken,
     getNextPageParam: (lastPage) => lastPage.nextCursor,
     initialPageParam: null as string | null,
-    enabled: !!folderId,
+    enabled: !!folderId && !!userId,
   });
 }
 
@@ -105,13 +108,21 @@ export function useConversationsInFolder(folderId: string) {
 // CREATE
 // ============================================================================
 
-export async function createConversation(requestId: string, title: string | null, isTemporary: boolean) {
+export class FolderUnavailableError extends Error {}
+
+export async function createConversation(requestId: string, title: string | null, isTemporary: boolean, folderId: string | null) {
   const response = await fetch('/api/conversations/create', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'Idempotency-Key': requestId },
-    body: JSON.stringify({ title, isTemporary }),
+    body: JSON.stringify({ title, isTemporary, ...(folderId && { folderId }) }),
   });
-  if (!response.ok) throw new Error((await response.text()) || 'Failed to create conversation');
+  if (!response.ok) {
+    const message = await response.text();
+    if (folderId && response.status === 404 && parseChatErrorBody(new Error(message))?.code === 'FOLDER_UNAVAILABLE') {
+      throw new FolderUnavailableError('Folder unavailable');
+    }
+    throw new Error(message || 'Failed to create conversation');
+  }
   // An idempotent retry can return the original title even if the user
   // submitted different text after losing the first creation response.
   const { id, title: storedTitle = title }: { id: unknown; title?: unknown } = await response.json();
@@ -129,11 +140,6 @@ async function deleteConversation(conversationId: string): Promise<void> {
     method: 'DELETE',
   });
   if (!response.ok) throw new Error('Failed to delete conversation');
-}
-
-function removeCachedConversation(client: QueryClient, conversationId: string) {
-  client.removeQueries({ queryKey: ['conversation', conversationId] });
-  removeCachedHistory(client, { conversationId });
 }
 
 export function useDeleteConversation() {
@@ -184,12 +190,13 @@ export function useDeleteConversation() {
     },
     onSettled: () => {
       // Refetch to ensure server state
+      queryClient.invalidateQueries({ queryKey: ['conversations', 'folder'] });
       queryClient.invalidateQueries({ queryKey: ['conversations', 'regular'] });
       queryClient.invalidateQueries({ queryKey: ['conversations', 'pinned'] });
     },
     onSuccess: (_, conversationId) => {
       // Drop cached detail/messages so navigating back never shows stale data
-      removeCachedConversation(queryClient, conversationId);
+      removeCachedConversations(queryClient, [conversationId]);
       // Navigate home if deleted conversation was active
       if (pathname === `/chats/${conversationId}`) {
         router.push('/');
@@ -275,6 +282,7 @@ export function useRenameConversation() {
     },
     onSettled: (_data, _error, variables) => {
       // Refetch to ensure server state
+      queryClient.invalidateQueries({ queryKey: ['conversations', 'folder'] });
       queryClient.invalidateQueries({ queryKey: ['conversations', 'regular'] });
       queryClient.invalidateQueries({ queryKey: ['conversations', 'pinned'] });
       queryClient.invalidateQueries({ queryKey: ['conversation', variables.conversationId] });
@@ -381,7 +389,7 @@ export function usePinConversation() {
           };
         });
 
-        if (movedConversation) {
+        if (movedConversation && !(movedConversation as StoredConversation).folder_id) {
           const conv = movedConversation as StoredConversation;
           const updated: StoredConversation = { ...conv, pinned_at: null, updated_at: now };
           queryClient.setQueryData<InfiniteData<ListConversationsResult>>(regularKey, (old) => {
@@ -413,6 +421,7 @@ export function usePinConversation() {
       }
     },
     onSettled: (_data, _error, variables) => {
+      queryClient.invalidateQueries({ queryKey: ['conversations', 'folder'] });
       queryClient.invalidateQueries({ queryKey: ['conversations', 'regular'] });
       queryClient.invalidateQueries({ queryKey: ['conversations', 'pinned'] });
       queryClient.invalidateQueries({ queryKey: ['pinnedCount'] });
@@ -492,6 +501,7 @@ export function useArchiveConversation() {
       }
     },
     onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: ['conversations', 'folder'] });
       queryClient.invalidateQueries({ queryKey: ['conversations', 'regular'] });
       queryClient.invalidateQueries({ queryKey: ['conversations', 'pinned'] });
       queryClient.invalidateQueries({ queryKey: ['conversations', 'archived'] });
@@ -500,7 +510,7 @@ export function useArchiveConversation() {
     onSuccess: (_, { conversationId, archived }) => {
       if (archived) {
         // Drop cached detail/messages so navigating back never shows stale data
-        removeCachedConversation(queryClient, conversationId);
+        removeCachedConversations(queryClient, [conversationId]);
         // Navigate home if archived conversation was active
         if (pathname === `/chats/${conversationId}`) {
           router.push('/');
@@ -558,6 +568,7 @@ export function useArchiveAllConversations() {
     mutationFn: archiveAllConversations,
     onSuccess: () => {
       removeCachedHistory(queryClient);
+      queryClient.invalidateQueries({ queryKey: ['conversations', 'folder'] });
       queryClient.invalidateQueries({ queryKey: ['conversations', 'regular'] });
       queryClient.invalidateQueries({ queryKey: ['conversations', 'pinned'] });
       queryClient.invalidateQueries({ queryKey: ['conversations', 'archived'] });
@@ -590,6 +601,7 @@ export function useDeleteAllConversations() {
     mutationFn: deleteAllConversations,
     onSuccess: () => {
       removeCachedHistory(queryClient);
+      queryClient.invalidateQueries({ queryKey: ['conversations', 'folder'] });
       queryClient.invalidateQueries({ queryKey: ['conversations', 'regular'] });
       queryClient.invalidateQueries({ queryKey: ['conversations', 'pinned'] });
     },

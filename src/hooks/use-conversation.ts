@@ -5,6 +5,7 @@ export interface ConversationData {
   pinned_at: string | null;
   archived_at: string | null;
   is_temporary: boolean;
+  folder_id?: string | null;
 }
 
 export async function fetchConversation(conversationId: string): Promise<ConversationData> {
@@ -15,9 +16,23 @@ export async function fetchConversation(conversationId: string): Promise<Convers
   return data;
 }
 
-export function useConversation(conversationId: string | null) {
-  return useQuery({
+function conversationOptions(conversationId: string | null) {
+  return {
     queryKey: ['conversation', conversationId],
     queryFn: conversationId ? () => fetchConversation(conversationId) : skipToken,
-  });
+  } as const;
+}
+
+export function useConversation(conversationId: string | null) {
+  return useQuery(conversationOptions(conversationId));
+}
+
+// The header owns the metadata request. Highlighting a folder in the sidebar
+// should only observe its result, including changes made via Move to folder.
+export function useCachedConversationFolder(conversationId: string | null) {
+  return useQuery({
+    ...conversationOptions(conversationId),
+    enabled: false,
+    select: (conversation: ConversationData) => conversation.is_temporary ? null : conversation.folder_id,
+  }).data;
 }

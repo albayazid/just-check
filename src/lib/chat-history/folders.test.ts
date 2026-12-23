@@ -6,7 +6,7 @@ vi.mock("@/lib/supabase-client.server", () => ({
 // Note: @/lib/subscription-utils.server is NOT mocked — getFolderLimit is a
 // pure table lookup (no env read at module load), so it runs real.
 import { getSupabaseAdminClient } from "@/lib/supabase-client.server";
-import { createMockSupabaseClient, pgError } from "@/test/mocks/supabase";
+import { createMockSupabaseClient, pgError, type SupabaseMockConfig } from "@/test/mocks/supabase";
 import { buildFolder } from "@/test/factories";
 import {
   getFolderLimitInfo,
@@ -18,10 +18,10 @@ import {
   getFolder,
 } from "./folders";
 
-function installSupabase(tables: Record<string, unknown> = {}, rpc: Record<string, unknown> = {}) {
-  vi.mocked(getSupabaseAdminClient).mockReturnValue(
-    createMockSupabaseClient({ tables, rpc } as never) as never,
-  );
+function installSupabase(tables: SupabaseMockConfig["tables"] = {}, rpc: SupabaseMockConfig["rpc"] = {}) {
+  const client = createMockSupabaseClient({ tables, rpc });
+  vi.mocked(getSupabaseAdminClient).mockReturnValue(client as never);
+  return client;
 }
 
 describe("getFolderLimitInfo", () => {
@@ -54,15 +54,28 @@ describe("getFolderLimitInfo", () => {
 describe("createFolder", () => {
   beforeEach(() => vi.clearAllMocks());
 
-  it("returns the fetched folder on success", async () => {
-    const folder = buildFolder({ id: "f1", name: "Personal" });
-    installSupabase(
-      { conversation_folders: { data: folder, error: null } },
-      { create_folder_with_limit: { data: "f1", error: null } },
-    );
+  it.each([
+    { color: "#3b82f6", storedColor: "#3b82f6" },
+    { color: "", storedColor: null },
+    { color: undefined, storedColor: null },
+  ])("returns the RPC ID and inserted fields without a follow-up read (color: $color)", async ({ color, storedColor }) => {
+    const id = crypto.randomUUID();
+    const client = installSupabase({}, { create_folder_with_limit: { data: id, error: null } });
 
-    const result = await createFolder({ clerkUserId: "user-1", name: "Personal", planId: "free" });
-    expect(result).toEqual(folder);
+    const result = await createFolder({ clerkUserId: "user-1", name: "  Personal  ", color, planId: "free" });
+    expect(result).toEqual({ id, clerk_user_id: "user-1", name: "Personal", color: storedColor });
+    expect(client.rpc).toHaveBeenCalledExactlyOnceWith("create_folder_with_limit", {
+      p_clerk_user_id: "user-1", p_name: "Personal", p_color: storedColor, p_max_folders: 2,
+    });
+    expect(client.from).not.toHaveBeenCalled();
+  });
+
+  it.each([null, "invalid", 123])("rejects an invalid RPC result (%s) without repeating the insert", async data => {
+    const client = installSupabase({}, { create_folder_with_limit: { data, error: null } });
+    await expect(createFolder({ clerkUserId: "user-1", name: "Personal", planId: "free" }))
+      .rejects.toThrow(/invalid folder ID/);
+    expect(client.rpc).toHaveBeenCalledTimes(1);
+    expect(client.from).not.toHaveBeenCalled();
   });
 
   it("throws the limit-reached message verbatim when the RPC reports it", async () => {
@@ -115,21 +128,21 @@ describe("updateFolder", () => {
 describe("deleteFolder", () => {
   beforeEach(() => vi.clearAllMocks());
 
-  it("soft-deletes the folder then its conversations", async () => {
-    installSupabase({
-      conversation_folders: { data: null, error: null },
-      conversations: { data: null, error: null },
+  it("deletes the folder and chats in one RPC and returns the history IDs", async () => {
+    const client = installSupabase({}, {
+      delete_folder_with_conversations: { data: ["first", "second"], error: null },
     });
 
-    await expect(deleteFolder("f1", "user-1")).resolves.toBeUndefined();
-    const client = vi.mocked(getSupabaseAdminClient).mock.results[0]?.value as ReturnType<typeof createMockSupabaseClient>;
-    expect(client.from).toHaveBeenCalledWith("conversation_folders");
-    expect(client.from).toHaveBeenCalledWith("conversations");
+    await expect(deleteFolder("f1", "user-1")).resolves.toEqual(["first", "second"]);
+    expect(client.rpc).toHaveBeenCalledWith("delete_folder_with_conversations", {
+      p_folder_id: "f1", p_clerk_user_id: "user-1",
+    });
+    expect(client.from).not.toHaveBeenCalled();
   });
 
   it("throws when the folder delete errors", async () => {
-    installSupabase({
-      conversation_folders: { data: null, error: pgError("XX", "nope") },
+    installSupabase({}, {
+      delete_folder_with_conversations: { data: null, error: pgError("XX", "nope") },
     });
     await expect(deleteFolder("f1", "user-1")).rejects.toThrowError(/Failed to delete folder/);
   });
@@ -155,8 +168,7 @@ describe("moveConversationToFolder", () => {
 
   it("throws 'Folder not found' when the target folder does not exist", async () => {
     installSupabase({
-      conversation_folders: { data: null, error: pgError("PGRST116") },
-      conversations: { data: null, error: null },
+      conversations: { data: null, error: pgError("P0002", "Folder unavailable") },
     });
 
     await expect(
@@ -164,16 +176,20 @@ describe("moveConversationToFolder", () => {
     ).rejects.toThrowError(/Folder not found/);
   });
 
-  it("moves to null (removes from folder) without a folder-ownership check", async () => {
-    installSupabase({ conversations: { data: null, error: null } });
+  it.each(["f1", null])("moves to %s with one guarded update and no preliminary lookup", async folderId => {
+    installSupabase({ conversations: { data: { id: "c1" }, error: null } });
 
     await expect(
-      moveConversationToFolder({ conversationId: "c1", folderId: null, clerkUserId: "user-1" }),
+      moveConversationToFolder({ conversationId: "c1", folderId, clerkUserId: "user-1" }),
     ).resolves.toBeUndefined();
 
     const client = vi.mocked(getSupabaseAdminClient).mock.results[0]?.value as ReturnType<typeof createMockSupabaseClient>;
-    // conversation_folders is never queried when folderId is null.
-    expect(client.from).not.toHaveBeenCalledWith("conversation_folders");
+    expect(client.from).toHaveBeenCalledTimes(1);
+    const chats = client.from("conversations");
+    expect(chats.update).toHaveBeenCalledWith({ folder_id: folderId });
+    expect(chats.eq).toHaveBeenCalledWith("is_temporary", false);
+    expect(chats.eq).toHaveBeenCalledWith("clerk_user_id", "user-1");
+    expect(chats.is).toHaveBeenCalledWith("deleted_at", null);
   });
 });
 
@@ -189,5 +205,10 @@ describe("getFolder", () => {
   it("returns null when not found (error or missing data)", async () => {
     installSupabase({ conversation_folders: { data: null, error: pgError("PGRST116") } });
     expect(await getFolder("ghost", "user-1")).toBeNull();
+  });
+
+  it("keeps a database failure distinct from a missing destination", async () => {
+    installSupabase({ conversation_folders: { data: null, error: pgError("XX", "offline") } });
+    await expect(getFolder("f1", "user-1")).rejects.toThrowError(/offline/);
   });
 });

@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { auth } from '@clerk/nextjs/server';
 import { conversationsRatelimit } from '@/lib/ratelimit';
-import { moveConversationToFolder, ensureConversationNotTemporary } from '@/lib/chat-history';
+import { moveConversationToFolder } from '@/lib/chat-history';
 import { z } from 'zod';
 
 const paramsSchema = z.object({
@@ -39,8 +39,6 @@ export async function POST(
     }
     const { folder_id: folderId } = parsed.data;
 
-    await ensureConversationNotTemporary(conversationId, clerkUserId);
-
     await moveConversationToFolder({
       conversationId,
       folderId,
@@ -55,12 +53,10 @@ export async function POST(
         { status: 400 }
       );
     }
+    if (error instanceof Error && (error.message === 'Folder not found' || error.message === 'Conversation not found')) {
+      return NextResponse.json({ error: error.message }, { status: 404 });
+    }
     console.error('Error moving conversation to folder:', error);
-    const message = error instanceof Error ? error.message : 'Internal server error';
-    const isNotFound = message === 'Folder not found'
-      || message === 'Conversation not found'
-      || message === 'Temporary conversations cannot be organized';
-    const status = isNotFound ? 404 : 500;
-    return NextResponse.json({ error: status === 404 ? 'Conversation not found' : 'Internal server error' }, { status });
+    return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
   }
 }

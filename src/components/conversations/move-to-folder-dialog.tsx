@@ -1,6 +1,7 @@
 'use client';
 
-import { Loader2, FolderInput } from 'lucide-react';
+import { FolderInput, FolderX, Loader2 } from 'lucide-react';
+import { toast } from 'sonner';
 import { useFolders, useMoveToFolder } from '@/hooks/use-folders';
 import {
   Dialog,
@@ -11,9 +12,11 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
+import { Separator } from '@/components/ui/separator';
 
 interface MoveToFolderDialogProps {
   conversationId: string | null;
+  currentFolderId?: string | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }
@@ -25,49 +28,64 @@ interface MoveToFolderDialogProps {
  */
 export function MoveToFolderDialog({
   conversationId,
+  currentFolderId,
   open,
   onOpenChange,
 }: MoveToFolderDialogProps) {
   const enabled = open && !!conversationId;
-  const { data: foldersData, isPending: foldersLoading } = useFolders({ enabled });
+  const { data: foldersData, isPending: foldersLoading, isError, refetch } = useFolders({ enabled });
   const moveToFolder = useMoveToFolder();
-  const folders = foldersData?.folders ?? [];
+  const folders = foldersData?.folders.filter(folder => folder.id !== currentFolderId) ?? [];
+  const move = (folderId: string | null) => {
+    if (!conversationId || moveToFolder.isPending) return;
+    moveToFolder.mutate({ conversationId, folderId }, {
+      onSuccess: () => onOpenChange(false),
+      onError: error => toast.error(error.message),
+    });
+  };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={next => { if (!moveToFolder.isPending) onOpenChange(next); }}>
       <DialogContent className="sm:max-w-md" showCloseButton={false}>
         <DialogHeader>
           <DialogTitle>Move to Folder</DialogTitle>
           <DialogDescription>Select a folder to move this conversation to.</DialogDescription>
         </DialogHeader>
-        <div className="max-h-75 space-y-2 overflow-y-auto py-4">
+        <fieldset disabled={moveToFolder.isPending} className="-mx-1 max-h-75 min-w-0 space-y-2 overflow-y-auto px-1 py-4">
+          {currentFolderId && (
+            <>
+              <Button variant="ghost" className="w-full justify-start" onClick={() => move(null)}>
+                <FolderX /> Remove from folder
+              </Button>
+              {folders.length > 0 && <Separator />}
+            </>
+          )}
           {foldersLoading ? (
             <div className="flex items-center justify-center py-6">
               <Loader2 className="size-5 animate-spin text-muted-foreground" />
               <span className="ml-2 text-sm text-muted-foreground">Loading folders...</span>
             </div>
-          ) : folders.length === 0 ? (
+          ) : isError ? (
+            <Button variant="ghost" onClick={() => void refetch()}>Couldn’t load folders. Try again</Button>
+          ) : !currentFolderId && folders.length === 0 ? (
             <p className="py-4 text-center text-sm text-muted-foreground">No folders yet. Create one first.</p>
           ) : (
             folders.map((folder) => (
-              <button
+              <Button
                 key={folder.id}
-                className="flex w-full items-center gap-2 rounded-md p-2 text-left text-sm hover:bg-accent"
-                onClick={() => {
-                  if (conversationId) {
-                    moveToFolder.mutate({ conversationId, folderId: folder.id });
-                  }
-                  onOpenChange(false);
-                }}
+                variant="ghost"
+                className="w-full justify-start"
+                onClick={() => move(folder.id)}
               >
-                <FolderInput className="size-4" style={{ color: folder.color || undefined }} />
-                <span>{folder.name}</span>
-              </button>
+                <FolderInput style={{ color: folder.color || undefined }} />
+                <span className="truncate">{folder.name}</span>
+              </Button>
             ))
           )}
-        </div>
+        </fieldset>
         <DialogFooter>
-          <Button variant="secondary" onClick={() => onOpenChange(false)}>
+          {moveToFolder.isPending && <span role="status" className="self-center text-sm text-muted-foreground">Moving…</span>}
+          <Button variant="secondary" disabled={moveToFolder.isPending} onClick={() => onOpenChange(false)}>
             Cancel
           </Button>
         </DialogFooter>

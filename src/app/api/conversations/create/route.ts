@@ -6,6 +6,10 @@ import { v4 as uuidv4, validate } from 'uuid';
 import { conversationsRatelimit } from '@/lib/ratelimit';
 import { conversationTitle } from '@/lib/chat-history/title';
 
+function folderUnavailable() {
+  return NextResponse.json({ error: 'Folder not found', code: 'FOLDER_UNAVAILABLE' }, { status: 404 });
+}
+
 export async function POST(req: NextRequest) {
   try {
     const { userId: clerkUserId } = await auth();
@@ -24,7 +28,6 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Insufficient allowance' }, { status: 402 });
     }
 
-    const supabase = getSupabaseAdminClient();
     // A retry after a lost response must find the original row. Use the unique
     // primary key for arbitration, never an upsert that could modify another chat.
     const requestId = req.headers.get('Idempotency-Key');
@@ -33,8 +36,15 @@ export async function POST(req: NextRequest) {
     }
     const conversationId = requestId ?? uuidv4();
     const body = await req.json();
-    const { title, isTemporary } = body;
+    const { title, isTemporary, folderId = null } = body;
+    if (folderId !== null && (typeof folderId !== 'string' || !validate(folderId))) {
+      return NextResponse.json({ error: 'Invalid folder destination' }, { status: 400 });
+    }
+    if (folderId && isTemporary === true) {
+      return NextResponse.json({ error: 'Temporary chats cannot belong to a folder' }, { status: 400 });
+    }
 
+    const supabase = getSupabaseAdminClient();
     const { data, error } = await supabase
       .from('conversations')
       .insert({
@@ -42,19 +52,25 @@ export async function POST(req: NextRequest) {
         clerk_user_id: clerkUserId,
         title: conversationTitle(title),
         is_temporary: isTemporary === true,
+        folder_id: folderId,
       })
       .select('id, title')
       .single();
 
+    // Migration 021 validates ownership and locks the live folder during INSERT.
+    if (folderId && error?.code === 'P0002') return folderUnavailable();
     if (requestId && error?.code === '23505') {
-      const { data: existing, error: lookupError } = await supabase
+      const lookup = supabase
         .from('conversations')
         .select('id, title')
         .eq('id', conversationId)
         .eq('clerk_user_id', clerkUserId)
         .eq('is_temporary', isTemporary === true)
-        .is('deleted_at', null)
-        .maybeSingle();
+        .is('deleted_at', null);
+      const { data: existing, error: lookupError } = await (folderId
+        ? lookup.eq('folder_id', folderId)
+        : lookup.is('folder_id', null)
+      ).maybeSingle();
       if (lookupError) throw lookupError;
       if (!existing) return NextResponse.json({ error: 'Creation key unavailable' }, { status: 409 });
       return NextResponse.json(existing);

@@ -7,6 +7,7 @@ import { getSupabaseAdminClient } from '@/lib/supabase-client.server';
 import { rateLimitBlocked } from '@/test/mocks/ratelimit';
 import { POST as createConversation } from '../../create/route';
 import { POST as endTemporary } from '../end-temporary/route';
+import { POST as moveConversation } from '../folder/route';
 import { GET as getConversation } from '../route';
 import { POST } from './route';
 
@@ -16,6 +17,7 @@ vi.mock('@/lib/ratelimit', async () => (await import('@/test/mocks/ratelimit')).
 vi.mock('@/lib/supabase-client.server', () => ({ getSupabaseAdminClient: vi.fn() }));
 
 const id = '6123df2c-aa34-4675-a1ea-526e05b82213';
+const folderId = '0adb49e2-08b3-4f3b-8519-d8a9697a6fbb';
 const saved = { title: 'Project notes', pinned_at: null, archived_at: null, is_temporary: false };
 const withMessage = {
   id, title: 'Rejected private prompt',
@@ -47,6 +49,59 @@ beforeEach(() => {
 });
 
 describe('Conversation creation', () => {
+  function createInFolder(destination: unknown = folderId, isTemporary = false) {
+    return createConversation(new NextRequest('https://app.test/api/conversations/create', {
+      method: 'POST',
+      headers: { 'Idempotency-Key': id },
+      body: JSON.stringify({ title: 'Folder draft', folderId: destination, isTemporary }),
+    }));
+  }
+
+  it('rejects malformed destinations before database access', async () => {
+    expect((await createInFolder('bad')).status).toBe(400);
+    expect((await createInFolder(42, true)).status).toBe(400);
+    expect(dbFetch).not.toHaveBeenCalled();
+  });
+
+  it('rejects temporary folder chats without inserting or falling back to a regular chat', async () => {
+    const response = await createInFolder(folderId, true);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: 'Temporary chats cannot belong to a folder' });
+    expect(dbFetch).not.toHaveBeenCalled();
+  });
+
+  it('creates a regular chat in the selected folder in one database write', async () => {
+    dbFetch.mockResolvedValueOnce(Response.json({ id, title: 'Folder draft' }));
+    const response = await createInFolder();
+    expect(response.status).toBe(200);
+    expect(dbFetch).toHaveBeenCalledTimes(1);
+    const [url, init] = dbFetch.mock.calls[0];
+    expect(new URL(String(url)).pathname).toBe('/rest/v1/conversations');
+    expect(init?.method).toBe('POST');
+    expect(JSON.parse(String(init?.body))).toMatchObject({
+      id, clerk_user_id: 'user_1', folder_id: folderId, is_temporary: false,
+    });
+  });
+
+  it('restricts idempotent folder retries to the original folder and regular chats', async () => {
+    dbFetch.mockResolvedValueOnce(Response.json({ code: '23505' }, { status: 409 }))
+      .mockResolvedValueOnce(Response.json([{ id, title: 'Original' }]));
+    const response = await createInFolder();
+    expect(await response.json()).toEqual({ id, title: 'Original' });
+    const { params } = dbRequest(1);
+    expect(params.get('folder_id')).toBe(`eq.${folderId}`);
+    expect(params.get('is_temporary')).toBe('eq.false');
+    expect(params.get('deleted_at')).toBe('is.null');
+  });
+
+  it('reports the trigger rejection without retrying outside the folder', async () => {
+    dbFetch.mockResolvedValueOnce(Response.json({ code: 'P0002' }, { status: 400 }));
+    const response = await createInFolder();
+    expect(response.status).toBe(404);
+    expect(await response.json()).toMatchObject({ code: 'FOLDER_UNAVAILABLE' });
+    expect(dbFetch).toHaveBeenCalledTimes(1);
+  });
+
   it.each([true, false])('only reuses the owner’s live conversation with the requested privacy (temporary: %s)', async isTemporary => {
     dbFetch.mockResolvedValueOnce(Response.json({ code: '23505' }, { status: 409 }))
       .mockResolvedValueOnce(Response.json([{ id, title: 'Original title' }]));
@@ -62,6 +117,7 @@ describe('Conversation creation', () => {
     expect(init?.method).toBe('GET');
     expect(params.get('select')).toBe('id,title');
     expect(params.get('is_temporary')).toBe(`eq.${isTemporary}`);
+    expect(params.get('folder_id')).toBe('is.null');
     expect(params.get('deleted_at')).toBe('is.null');
   });
 
@@ -88,6 +144,24 @@ describe('Conversation creation', () => {
     expect(await response.json()).toEqual({ id, title });
     expect(JSON.parse(String(dbFetch.mock.calls[0][1]?.body))).toMatchObject({ title, is_temporary: isTemporary });
     expect(dbFetch).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('Moving a conversation', () => {
+  it.each([folderId, null])('excludes private and deleted chats on the write to %s', async destination => {
+    dbFetch.mockResolvedValueOnce(Response.json([]));
+    const response = await moveConversation(new NextRequest('https://app.test', {
+      method: 'POST',
+      body: JSON.stringify({ folder_id: destination }),
+    }), { params: Promise.resolve({ conversationId: id }) });
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({ error: 'Conversation not found' });
+    expect(dbFetch).toHaveBeenCalledTimes(1);
+    const { params, init } = dbRequest(0);
+    expect(init?.method).toBe('PATCH');
+    expect(params.get('is_temporary')).toBe('eq.false');
+    expect(params.get('deleted_at')).toBe('is.null');
+    expect(JSON.parse(String(init?.body))).toEqual({ folder_id: destination });
   });
 });
 
@@ -167,6 +241,7 @@ describe('Saving a temporary chat', () => {
       params: Promise.resolve({ conversationId: id }),
     });
     expect(response.status).toBe(200);
+    expect(dbRequest(0).params.get('deleted_at')).toBe('is.null');
     const { init, params } = dbRequest(1);
     expect(init?.method).toBe('DELETE');
     expect(params.get('is_temporary')).toBe('eq.true');
