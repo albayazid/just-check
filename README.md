@@ -175,20 +175,7 @@ UPSTASH_REDIS_REST_TOKEN=
 
 4. **Database Setup**
 
-Run the SQL migrations in your Supabase dashboard:
-
-```bash
-# Navigate to database/migrations/ and run each SQL file in order:
-# 001_complete_profiles_setup.sql
-# 002_chat_history_setup.sql
-# 003_message_feedback_setup.sql
-# 004_user_settings_setup.sql
-# 005_message_token_usage_log_setup.sql
-# 006_subscription_system_setup.sql
-# 007_tool_usage_log.sql
-# 008_file_uploads.sql
-# 009_signed_url_cache.sql
-```
+Read the [Supabase guide](supabase/README.md) before setting up or upgrading a database. Edit the current schema in `supabase/schemas/`, generate a migration with `npm run db:sync -- change_name`, and verify it with `npm run db:check`.
 
 5. **Run Development Server**
 
@@ -213,8 +200,9 @@ Navigate to [http://localhost:3000](http://localhost:3000) in your browser.
 ```
 lumy-with-ai-sdk/
 ├── ai-sdk-v6-docs/           # AI SDK v6 documentation
-├── database/
-│   └── migrations/           # Supabase SQL migrations
+├── supabase/
+│   ├── schemas/              # Declarative schema by topic
+│   └── migrations/           # Versioned deployment SQL
 ├── dev-docs/                 # Development documentation
 ├── plans/                    # Feature plans
 ├── public/                   # Static assets

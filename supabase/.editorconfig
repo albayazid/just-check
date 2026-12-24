@@ -1,0 +1,4 @@
+[*.sql]
+# pg-delta compares stored function bodies, including whitespace in the original migrations.
+end_of_line = lf
+trim_trailing_whitespace = false

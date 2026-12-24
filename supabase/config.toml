@@ -1,0 +1,14 @@
+project_id = "lumy"
+
+[db]
+major_version = 17
+
+[db.seed]
+enabled = false
+
+[experimental.pgdelta]
+enabled = true
+
+# Allow local shadow databases on Linux (including WSL) without Docker.
+[experimental.stack]
+enabled = true
